@@ -5,6 +5,7 @@ import type {
 	buildSessionContext,
 	ExtensionAPI,
 	ExtensionCommandContext,
+	ToolExecutionUpdateEvent,
 } from "@earendil-works/pi-coding-agent";
 
 export type { AgentSession, ExtensionAPI, ExtensionCommandContext };
@@ -16,6 +17,11 @@ export type Theme = ExtensionCommandContext["ui"]["theme"];
 export type UIContext = ExtensionCommandContext["ui"];
 
 export type AgentCommandName = "side" | "side-attach";
+
+/** @example usesRichToolRenderer("bash") // true */
+export function usesRichToolRenderer(name: string): boolean {
+	return name === "bash" || name === "codemode";
+}
 export type MainContextState = "separate" | "will-squash" | "squashed" | "rebased";
 export type AgentStatus =
 	| "starting"
@@ -129,6 +135,10 @@ export type RunningAgent = {
 	turnStartedAt: number;
 	completedAt?: number;
 	activeTools: Map<string, string>;
+	liveToolUpdates?: {
+		revision: number;
+		partialResults: Map<string, ToolExecutionUpdateEvent["partialResult"]>;
+	};
 	toolUses: number;
 	turnCount: number;
 	responseText: string;

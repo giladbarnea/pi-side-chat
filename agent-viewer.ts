@@ -1,6 +1,12 @@
 import * as childProcess from "node:child_process";
 import {
+	type AgentSession,
+	ToolExecutionComponent,
+	type ToolRenderers,
+} from "@earendil-works/pi-coding-agent";
+import {
 	type Component,
+	getKeybindings,
 	Input,
 	Markdown,
 	type MarkdownTheme,
@@ -25,6 +31,7 @@ import {
 	logSteering,
 	mainContextLabel,
 	truncatePlain,
+	usesRichToolRenderer,
 } from "./shared.js";
 import {
 	describeToolCall,
@@ -33,6 +40,7 @@ import {
 	renderToolCall,
 	type ToolCallPart,
 	type ToolIndex,
+	type ToolResultLike,
 } from "./tool-render/index.js";
 
 export type ViewableAgent = RunningAgent | CompletedAgent;
@@ -172,6 +180,103 @@ const COPY_FEEDBACK_MS = 1500;
 
 type CopyTarget = "response" | "session-id";
 
+class OverlayToolExecution extends ToolExecutionComponent {
+	private closed = false;
+
+	override invalidate(): void {
+		if (!this.closed) super.invalidate();
+	}
+
+	close(pending: boolean): void {
+		this.closed = true;
+		// A final render releases execution-scoped resources such as Pretty Bash’s timer.
+		// This is a display-only result, never delivered to the child session.
+		if (pending) this.updateResult({ content: [], isError: false });
+	}
+}
+
+class RichToolRow {
+	private readonly component: OverlayToolExecution;
+	private started = false;
+	private settled = false;
+	private partial: ToolResultLike | undefined;
+	private rendered: { width: number; lines: readonly string[] } | undefined;
+	private repaint: (() => void) | undefined;
+
+	constructor(
+		call: ToolCallPart,
+		renderers: ToolRenderers,
+		cwd: string,
+		expanded: boolean,
+		repaint: () => void,
+	) {
+		// Pi 1.5 and 1.6 only use this TUI dependency to request a repaint. Invalidate our
+		// own row and transcript caches too; otherwise timer and preview updates stay stale.
+		const ui = {
+			requestRender: () => {
+				this.rendered = undefined;
+				this.repaint?.();
+			},
+		} as TUI;
+		this.component = new OverlayToolExecution(
+			call.name,
+			call.id,
+			call.arguments,
+			{ showImages: false, outputPad: 0 },
+			renderers,
+			ui,
+			cwd,
+		);
+		this.component.setArgsComplete();
+		if (expanded) this.component.setExpanded(expanded);
+		this.repaint = repaint;
+	}
+
+	setExpanded(expanded: boolean): void {
+		this.component.setExpanded(expanded);
+		this.rendered = undefined;
+	}
+
+	invalidate(): void {
+		this.rendered = undefined;
+		this.component.invalidate();
+	}
+
+	dispose(): void {
+		this.repaint = undefined;
+		this.component.close(this.started && !this.settled);
+	}
+
+	render(
+		width: number,
+		finalResult: ToolResultLike | undefined,
+		active: boolean,
+		partial: ToolResultLike | undefined,
+	): readonly string[] {
+		if (!this.started && active && !finalResult) {
+			this.started = true;
+			this.component.markExecutionStarted();
+		}
+		if (!this.settled && (finalResult || partial !== this.partial)) {
+			const result = finalResult ?? partial;
+			this.component.updateResult(
+				{
+					content: result?.content ?? [],
+					details: result?.details,
+					isError: result?.isError === true,
+					durationMs: result?.durationMs,
+				},
+				!finalResult,
+			);
+			this.settled = finalResult !== undefined;
+			this.partial = this.settled ? undefined : partial;
+			this.rendered = undefined;
+		}
+		if (this.rendered?.width !== width) this.rendered = { width, lines: this.component.render(width) };
+		return this.rendered.lines;
+	}
+}
+
 /** Focus-capturing overlay that shows an agent's live or finished response. */
 export class AgentViewer implements Component {
 	private scrollOffset = 0;
@@ -190,6 +295,10 @@ export class AgentViewer implements Component {
 	private composer: Input | undefined;
 	/** Rich tool rendering is far too costly to repeat on every widget tick. */
 	private renderedContent: { key: string; lines: string[] } | undefined;
+	/** Pi's expand action toggles the rows that installed renderers draw, as in the main transcript. */
+	private toolsExpanded = false;
+	/** Renderers keep state per call, so each call keeps its component. Undefined: no renderer installed. */
+	private readonly richToolRows = new Map<string, RichToolRow | undefined>();
 
 	constructor(
 		private readonly tui: TUI,
@@ -217,6 +326,10 @@ export class AgentViewer implements Component {
 			return;
 		}
 		if (!matchesKey(data, "r")) this.confirmation.cancel();
+		if (getKeybindings().matches(data, "app.tools.expand")) {
+			this.toggleToolsExpanded();
+			return;
+		}
 		if (matchesKey(data, "escape") || matchesKey(data, "q")) {
 			this.done("hide");
 			return;
@@ -439,9 +552,30 @@ export class AgentViewer implements Component {
 
 	invalidate(): void {
 		this.renderedContent = undefined;
+		for (const row of this.richToolRows.values()) row?.invalidate();
 	}
 
-	dispose(): void {}
+	dispose(): void {
+		this.clearToolRows();
+		this.renderedContent = undefined;
+	}
+
+	private clearToolRows(): void {
+		for (const row of this.richToolRows.values()) row?.dispose();
+		this.richToolRows.clear();
+	}
+
+	private toggleToolsExpanded(): void {
+		if (!this.canSteer()) return;
+		this.toolsExpanded = !this.toolsExpanded;
+		for (const row of this.richToolRows.values()) row?.setExpanded(this.toolsExpanded);
+		this.requestToolRedraw();
+	}
+
+	private requestToolRedraw(): void {
+		this.renderedContent = undefined;
+		this.tui.requestRender();
+	}
 
 	/** Surface why a key did nothing, in the footer, for a few seconds. Memory-only, like `✓ copied`. */
 	private showWarning(warning: string): void {
@@ -595,6 +729,8 @@ export class AgentViewer implements Component {
 			messages.length,
 			messageContentLength(messages[messages.length - 1]),
 			running ? this.agent.status : "done",
+			running ? this.agent.activeTools.size : 0,
+			running ? this.agent.liveToolUpdates?.revision : 0,
 			running ? this.agent.responseText.length : 0,
 			// A live agent appends an activity line drawn from this message, not from the transcript.
 			running ? messageContentLength(this.agent.latestFinalizedMessage) : 0,
@@ -632,6 +768,7 @@ export class AgentViewer implements Component {
 	}
 
 	private transcriptLines(width: number): string[] {
+		if (!this.canSteer()) this.clearToolRows();
 		const messages = transcriptMessages(this.agent);
 		const toolIndex = indexToolMessages(messages);
 		const lines: string[] = [];
@@ -639,9 +776,11 @@ export class AgentViewer implements Component {
 			const block = this.messageLines(message, width, toolIndex);
 			if (block.length === 0) continue;
 			if (lines.length > 0) lines.push(this.theme.fg("dim", "───"));
-			lines.push(...block);
+			for (const line of block) lines.push(line);
 		}
-		return lines.map((line) => truncateToWidth(line, width));
+		// The frame clips each visible row; remeasuring the whole transcript on streamed
+		// updates makes even unchanged rich rows expensive.
+		return lines;
 	}
 
 	private messageLines(message: AgentMessage, width: number, toolIndex: ToolIndex): string[] {
@@ -668,13 +807,16 @@ export class AgentViewer implements Component {
 						);
 					else if (part.type === "toolCall") {
 						const call = part as ToolCallPart;
-						toolLines.push(
-							...renderToolCall(call, toolIndex.resultByCallId.get(call.id), width, th),
-						);
+						const result = toolIndex.resultByCallId.get(call.id);
+						const rendered =
+							this.richToolLines(call, result, width) ?? renderToolCall(call, result, width, th);
+						for (const line of rendered) toolLines.push(line);
 					}
 				}
 				if (textLines.length === 0) return toolLines;
-				return [th.bold("[Assistant]"), ...textLines, ...toolLines];
+				textLines.unshift(th.bold("[Assistant]"));
+				for (const line of toolLines) textLines.push(line);
+				return textLines;
 			}
 			case "toolResult": {
 				// The call renders its own result, so only an orphaned result needs a block here.
@@ -696,6 +838,37 @@ export class AgentViewer implements Component {
 			default:
 				return [];
 		}
+	}
+
+	/** A live child's row, drawn by the renderer installed in its session; undefined keeps the overlay's own view. */
+	private richToolLines(
+		call: ToolCallPart,
+		result: ToolResultLike | undefined,
+		width: number,
+	): readonly string[] | undefined {
+		const agent = this.agent;
+		if (!usesRichToolRenderer(call.name) || !isSteerableAgent(agent) || !agent.session) return undefined;
+		if (!this.richToolRows.has(call.id))
+			this.richToolRows.set(call.id, this.createRichToolRow(call, agent.session));
+		return this.richToolRows.get(call.id)?.render(
+			width,
+			result,
+			agent.activeTools.has(call.id),
+			agent.liveToolUpdates?.partialResults.get(call.id),
+		);
+	}
+
+	/**
+	 * The renderer chain Pi's own transcript and HTML export resolve for this tool. Only a renderer
+	 * an extension installed replaces the overlay's view; Pi's built-in one alone does not.
+	 */
+	private createRichToolRow(call: ToolCallPart, session: AgentSession): RichToolRow | undefined {
+		const builtIn = session.getToolDefinition(call.name);
+		const renderers = session.extensionRunner.resolveToolRenderers(call.name, () => builtIn);
+		if (!renderers || renderers === builtIn) return undefined;
+		return new RichToolRow(call, renderers, session.sessionManager.getCwd(), this.toolsExpanded, () =>
+			this.requestToolRedraw(),
+		);
 	}
 }
 

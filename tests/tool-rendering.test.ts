@@ -1,10 +1,26 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { initTheme } from "@earendil-works/pi-coding-agent";
-import type { Component, TUI } from "@earendil-works/pi-tui";
+import {
+	createAgentSessionFromServices,
+	createAgentSessionServices,
+	initTheme,
+	SessionManager,
+	type ToolRendererResolver,
+} from "@earendil-works/pi-coding-agent";
+import {
+	type Component,
+	getKeybindings,
+	KeybindingsManager,
+	setKeybindings,
+	Text,
+	type TUI,
+	TUI_KEYBINDINGS,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { renderActivity } from "../agent-viewer.ts";
 import type { AgentMessage, AgentStatus, RunningAgent, Theme, UIContext } from "../shared.js";
 import { UserAgentWidget } from "../widget.ts";
+import { withTemporaryAgentDir } from "./agent-dir.ts";
 
 const codingAgentEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const { getThemeByName } = await import(
@@ -123,6 +139,10 @@ type Harness = {
 	widgetText: (width?: number) => string;
 	/** The overlay's own count of transcript lines, read from its footer. */
 	transcriptLineCount: (width?: number) => number;
+	/** Sends one key to the open overlay. */
+	press: (data: string) => void;
+	/** The child shown, for moving it through its lifecycle while the overlay is open. */
+	agent: RunningAgent;
 };
 
 /**
@@ -136,15 +156,21 @@ function buildHarness(
 		latestFinalizedMessage?: AgentMessage;
 		rows?: number;
 		theme?: Theme;
+		session?: NonNullable<RunningAgent["session"]>;
 	} = {},
 ): Harness {
-	const session = {
-		isStreaming: false,
-		agent: { state: { messages } },
-		steer: async () => undefined,
-		abort: async () => undefined,
-		getContextUsage: () => undefined,
-	} as unknown as NonNullable<RunningAgent["session"]>;
+	// No extension draws any tool here, as in a child with no renderer installed.
+	const session =
+		options.session ??
+		({
+			isStreaming: false,
+			agent: { state: { messages } },
+			steer: async () => undefined,
+			abort: async () => undefined,
+			getContextUsage: () => undefined,
+			extensionRunner: { resolveToolRenderers: () => undefined },
+			getToolDefinition: () => undefined,
+		} as unknown as NonNullable<RunningAgent["session"]>);
 	const agent = {
 		id: "user-1",
 		sessionId: "session-1",
@@ -194,8 +220,13 @@ function buildHarness(
 				done: (result: "hide" | "detach") => void,
 			) => Component,
 		) => {
-			viewer = factory(tui, theme, undefined, () => undefined);
-			return new Promise<"hide" | "detach">(() => undefined);
+			return new Promise<"hide" | "detach">((resolve) => {
+				viewer = factory(tui, theme, undefined, (result) => {
+					viewer?.dispose?.();
+					viewer = undefined;
+					resolve(result);
+				});
+			});
 		},
 	} as unknown as UIContext;
 
@@ -233,6 +264,8 @@ function buildHarness(
 			if (!match) throw new Error(`Overlay footer did not report a line count: ${footer}`);
 			return Number.parseInt(match[1]!, 10);
 		},
+		press: (data: string) => openViewer().handleInput?.(data),
+		agent,
 	};
 }
 
@@ -865,5 +898,258 @@ describe("overlay tool rendering — bounded and stable", () => {
 		const second = harness.frame();
 
 		expect(second).toEqual(first);
+	});
+});
+
+/**
+ * A real child session whose only extension installs `resolver`, the way pi-pretty-bash and
+ * pretty-codemode install theirs. The overlay must reach it through the child's own runner.
+ */
+async function childSessionWithRenderer(
+	cwd: string,
+	resolver: ToolRendererResolver | undefined,
+): Promise<NonNullable<RunningAgent["session"]>> {
+	const services = await createAgentSessionServices({
+		cwd,
+		agentDir: process.env.PI_CODING_AGENT_DIR!,
+		resourceLoaderOptions: {
+			noExtensions: true,
+			extensionFactories: resolver ? [(pi) => pi.registerToolRenderer(resolver)] : [],
+		},
+	});
+	const { session } = await createAgentSessionFromServices({
+		services,
+		sessionManager: SessionManager.inMemory(cwd),
+	});
+	return session;
+}
+
+/** Like pretty-codemode: a collapsed result shows counts, the expanded one the printed output. */
+const codemodeRenderer: ToolRendererResolver = (name, next) =>
+	name === "codemode"
+		? {
+				renderCall: () => new Text("codemode · print two records", 0, 0),
+				renderResult: (result, options) =>
+					new Text(
+						options.expanded
+							? result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n")
+							: "2 records · 0.1s",
+						0,
+						0,
+					),
+			}
+		: next();
+
+const bashRenderer: ToolRendererResolver = (name, next) =>
+	name === "bash"
+		? {
+				renderCall: (args: { command: string }) => new Text(`pretty-bash $ ${args.command}`, 0, 0),
+				renderResult: (result, _options, _theme, context) =>
+					new Text(
+						`pretty-bash output: ${result.content[0]?.type === "text" ? result.content[0].text : ""} · ${context.durationMs}ms`,
+						0,
+						0,
+					),
+			}
+		: next();
+
+const CODEMODE_TRANSCRIPT = [
+	assistantCalls({ id: "c", name: "codemode", arguments: { code: "// intent: print two records" } }),
+	toolResult({ toolCallId: "c", toolName: "codemode", text: "FIRST_PRINTED\nSECOND_PRINTED" }),
+];
+
+/** Pi's default key for app.tools.expand. */
+const CTRL_O = "\x0f";
+
+describe("overlay tool rendering — a live child's installed renderers", () => {
+	const originalKeybindings = getKeybindings();
+	beforeAll(() => {
+		setKeybindings(new KeybindingsManager({
+			...TUI_KEYBINDINGS,
+			"app.tools.expand": { defaultKeys: "ctrl+o", description: "Toggle tool output" },
+		}));
+	});
+	afterAll(() => setKeybindings(originalKeybindings));
+
+	test("a live bash row is drawn by the renderer the child's session resolves, within the overlay width", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, bashRenderer);
+			try {
+				const harness = buildHarness(
+					[
+						assistantCalls({ id: "c", name: "bash", arguments: { command: "echo hi" } }),
+						{
+							...toolResult({ toolCallId: "c", toolName: "bash", text: "hi" }),
+							durationMs: 1234,
+						} as AgentMessage,
+						assistantCalls({ id: "c2", name: "bash", arguments: { command: `echo ${"x".repeat(300)}` } }),
+						toolResult({ toolCallId: "c2", toolName: "bash", text: "y".repeat(300) }),
+					],
+					{ session },
+				);
+				const rendered = harness.text();
+
+				expect(rendered).toContain("pretty-bash $ echo hi");
+				expect(rendered).toContain("pretty-bash output: hi · 1234ms");
+				for (const line of harness.frame(80)) expect(visibleWidth(line)).toBe(80);
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test("Pi's expand key toggles a live Code Mode row between its counts and its printed output", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, codemodeRenderer);
+			try {
+				const harness = buildHarness(CODEMODE_TRANSCRIPT, { session });
+				expect(harness.text()).toContain("2 records · 0.1s");
+				expect(harness.text()).not.toContain("FIRST_PRINTED");
+
+				harness.press(CTRL_O);
+				expect(harness.text()).toContain("FIRST_PRINTED");
+				expect(harness.text()).toContain("SECOND_PRINTED");
+
+				harness.press(CTRL_O);
+				expect(harness.text()).not.toContain("FIRST_PRINTED");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test("a child renderer can refresh its row without new messages", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			let preview = "Preparing preview";
+			let refresh: (() => void) | undefined;
+			const session = await childSessionWithRenderer(cwd, (name, next) => name === "codemode" ? {
+				renderCall: (_args, _theme, context) => {
+					refresh = context.invalidate;
+					return new Text(preview, 0, 0);
+				},
+			} : next());
+			try {
+				const harness = buildHarness(CODEMODE_TRANSCRIPT, { session });
+				expect(harness.text()).toContain("Preparing preview");
+				preview = "Preview ready";
+				refresh?.();
+				expect(harness.text()).toContain("Preview ready");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test("a pending Bash row shows partial output and then replaces it with the final result", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, (name, next) => name === "bash" ? {
+				renderCall: (_args, _theme, context) => new Text(context.executionStarted ? "Bash started" : "Bash waiting", 0, 0),
+				renderResult: (result, options) => {
+					const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+					return new Text(`${options.isPartial ? "running" : "done"}: ${text}`, 0, 0);
+				},
+			} : next());
+			try {
+				const harness = buildHarness([
+					assistantCalls({ id: "c", name: "bash", arguments: { command: "printf 'WORKING'" } }),
+				], { session, status: "running" });
+				expect(harness.text()).toContain("Bash waiting");
+				harness.agent.activeTools.set("c", "bash");
+				harness.agent.liveToolUpdates = {
+					revision: 1,
+					partialResults: new Map([["c", { content: [{ type: "text", text: "IN_PROGRESS" }] }]]),
+				};
+				expect(harness.text()).toContain("Bash started");
+				expect(harness.text()).toContain("running: IN_PROGRESS");
+				harness.agent.activeTools.delete("c");
+				harness.agent.conversationMessages.push(toolResult({ toolCallId: "c", toolName: "bash", text: "COMPLETED" }));
+				const settled = harness.text();
+				expect(settled).toContain("done: COMPLETED");
+				expect(settled).not.toContain("IN_PROGRESS");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test("closing a viewer stops its pending renderer timer and retires its redraw callback", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			type Timer = ReturnType<typeof setInterval>;
+			const timers = new Set<Timer>();
+			const invalidations: (() => void)[] = [];
+			let calls = 0;
+			const session = await childSessionWithRenderer(cwd, (name, next) => name === "bash" ? {
+				renderCall: (_args, _theme, context) => {
+					calls += 1;
+					const state = context.state as { timer?: Timer };
+					if (context.executionStarted && context.isPartial && !state.timer) {
+						const timer = setInterval(context.invalidate, 10);
+						timer.unref();
+						state.timer = timer;
+						timers.add(timer);
+						invalidations.push(context.invalidate);
+					}
+					if (!context.isPartial && state.timer) {
+						clearInterval(state.timer);
+						timers.delete(state.timer);
+					}
+					return new Text("Bash running", 0, 0);
+				},
+			} : next());
+			try {
+				const harness = buildHarness([
+					assistantCalls({ id: "c", name: "bash", arguments: { command: "sleep 5" } }),
+				], { session, status: "running" });
+				harness.agent.activeTools.set("c", "bash");
+				for (let attempt = 0; attempt < 5; attempt += 1) {
+					expect(harness.text()).toContain("Bash running");
+					harness.press("\x1b");
+					await Promise.resolve();
+				}
+				expect(invalidations).toHaveLength(5);
+				expect(timers.size).toBe(0);
+				const callsAfterClose = calls;
+				for (const invalidate of invalidations) invalidate();
+				expect(calls).toBe(callsAfterClose);
+				expect(harness.agent.activeTools.has("c")).toBe(true);
+			} finally {
+				for (const timer of timers) clearInterval(timer);
+				session.dispose();
+			}
+		});
+	});
+
+	test("with only Pi's built-in bash renderer, a live bash row keeps the overlay's own view", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, undefined);
+			try {
+				const transcript = [
+					assistantCalls({ id: "c", name: "bash", arguments: { command: 'rg -n "TODO" src' } }),
+					toolResult({ toolCallId: "c", toolName: "bash", text: "src/app.ts:12: // TODO one" }),
+				];
+				const overlayOwnView = buildHarness(transcript).text();
+
+				expect(buildHarness(transcript, { session }).text()).toBe(overlayOwnView);
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test("once the child ends, its open overlay returns to its own view, which shows all printed output", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, codemodeRenderer);
+			try {
+				const harness = buildHarness(CODEMODE_TRANSCRIPT, { session });
+				expect(harness.text()).toContain("2 records · 0.1s");
+
+				harness.agent.status = "posted";
+				const rendered = harness.text();
+				expect(rendered).not.toContain("2 records · 0.1s");
+				expect(rendered).toContain("FIRST_PRINTED");
+			} finally {
+				session.dispose();
+			}
+		});
 	});
 });

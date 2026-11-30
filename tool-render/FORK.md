@@ -28,7 +28,8 @@ Nothing here imports from either at runtime. The code was copied and adapted, by
 2. Every returned line fits the supplied width and contains no newline.
 3. Calls pair with results by `ToolCall.id` only. Order is never a fallback, because parallel
    tool calls make it ambiguous. An unpaired call genuinely has no stored result.
-4. Rendering is always expanded, and never mentions an expand key. The overlay has no such key.
+4. Rendering is always expanded, and never mentions an expand key. Pi's expand key in the overlay
+   reaches only the rows that installed renderers draw (see below).
 5. Every cap counts **rows drawn**, not lines stored. One line of minified output or one long
    command wraps into many rows at overlay width, so a cap on stored lines caps nothing.
 
@@ -101,6 +102,13 @@ is also what keeps the module renderable under a test theme.
 
 - `AgentViewer.messageLines()` — the transcript body.
 - `describeAssistantPart()` — the one-line activity row under the editor.
+
+A live child's `bash` and `codemode` rows are the exception. When an extension in the child
+session, such as pi-pretty-bash or pretty-codemode, installs a renderer for the tool,
+`AgentViewer` resolves the child's renderer chain the way Pi's transcript does and draws the row
+with Pi's `ToolExecutionComponent`, one per call. Pi's expand action (`app.tools.expand`) toggles
+them. Pi's built-in renderer alone does not replace this module. An ended child has no
+live session and always renders here.
 
 `AgentViewer` memoizes rendered content, because rich diff rendering is far too costly for the
 widget's 100 ms tick. The memo key covers width, message count, the last message's content

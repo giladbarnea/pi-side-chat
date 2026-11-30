@@ -9,6 +9,7 @@ export type ToolResultLike = {
 	content?: Array<{ type: string; text?: string }>;
 	details?: unknown;
 	isError?: boolean;
+	durationMs?: number;
 };
 
 export function normalizeTerminalText(text: string): string {

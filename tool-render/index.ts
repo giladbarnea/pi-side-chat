@@ -24,6 +24,7 @@ export type ToolCallPart = {
 type TranscriptMessage = {
 	content?: unknown;
 	details?: unknown;
+	durationMs?: number;
 	isError?: boolean;
 	role: string;
 	toolCallId?: string;
@@ -59,6 +60,7 @@ export function indexToolMessages(messages: readonly TranscriptMessage[]): ToolI
 				content: message.content as ToolResultLike["content"],
 				details: message.details,
 				isError: message.isError === true,
+				durationMs: message.durationMs,
 			});
 		}
 	}
