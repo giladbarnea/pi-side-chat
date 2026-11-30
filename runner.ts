@@ -53,6 +53,7 @@ import {
 	formatModelLabel,
 	logSteering,
 	REBASED_ENTRY_TYPE,
+	usesRichToolRenderer,
 } from "./shared.js";
 import {
 	buildAgentResultMessage,
@@ -1007,7 +1008,13 @@ export function subscribeToChildSession(
 		if (event.type === "tool_execution_start") {
 			runningAgent.activeTools.set(event.toolCallId, event.toolName);
 		}
+		if (event.type === "tool_execution_update" && usesRichToolRenderer(event.toolName)) {
+			const updates = runningAgent.liveToolUpdates ??= { revision: 0, partialResults: new Map() };
+			updates.partialResults.set(event.toolCallId, event.partialResult);
+			updates.revision += 1;
+		}
 		if (event.type === "tool_execution_end") {
+			runningAgent.liveToolUpdates?.partialResults.delete(event.toolCallId);
 			runningAgent.activeTools.delete(event.toolCallId);
 			runningAgent.toolUses += 1;
 		}

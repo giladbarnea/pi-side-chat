@@ -69,7 +69,7 @@ Every side chat gets a row in a widget under the editor: status, task, model, tu
 
 <br>
 
-Press `←` or `↓` from the editor to focus the widget. The selected row shows a short session ID and offers the same actions as the overlay. Press `Enter` to open the full conversation, streaming live and following the tail as it grows. Tool calls render as proper views — `read`, `edit`, `write`, `grep`, `find`, `ls`, and `bash` each get a dedicated format, everything else a readable generic one.
+Press `←` or `↓` from the editor to focus the widget. The selected row shows a short session ID and offers the same actions as the overlay. Press `Enter` to open the full conversation, streaming live and following the tail as it grows. Tool calls render as proper views — `read`, `edit`, `write`, `grep`, `find`, `ls`, and `bash` each get a dedicated format, everything else a readable generic one. While a side chat is running or idle, the `bash` and Code Mode renderers you installed (such as pi-pretty-bash and pretty-codemode) draw its rows instead, and Pi's expand key, `Ctrl+o` by default, expands and collapses them as in the main transcript.
 
 [![The side chat overlay: a rendered bash call, its output, a todo update, and the final response, over the dimmed main conversation](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay.png)](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay.png)
 
@@ -191,6 +191,7 @@ Everything goes through one command: `/side [options] <task>`. Its one companion
 | Widget / overlay | `d` `d` | Detach the side chat, keeping its session (twice to confirm) |
 | Widget / overlay | `Esc` | Back |
 | Overlay | `Enter` | Steer mid-turn, or start another turn when idle |
+| Overlay | `Ctrl+o` | Expand or collapse the rows your installed tool renderers draw (Pi's expand key) |
 | Widget / overlay | `s` | Squash the conversation into the main context |
 | Widget / overlay | `r` | Rebase the raw conversation into the main context (fast-forward only) |
 | Widget / overlay | `h` | Open the side chat's session in a new herdr pane |
