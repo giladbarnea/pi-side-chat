@@ -159,6 +159,7 @@ function buildHarness(
 		rows?: number;
 		theme?: Theme;
 		session?: NonNullable<RunningAgent["session"]>;
+		requestRender?: () => void;
 	} = {},
 ): Harness {
 	// No extension draws any tool here, as in a child with no renderer installed.
@@ -200,7 +201,7 @@ function buildHarness(
 	const theme = options.theme ?? identityTheme();
 	const tui = {
 		terminal: { columns: 200, rows: options.rows ?? 400 },
-		requestRender: () => undefined,
+		requestRender: options.requestRender ?? (() => undefined),
 	} as unknown as TUI;
 	let terminalInput = (_data: string): unknown => undefined;
 	let widgetComponent: Component | undefined;
@@ -1056,6 +1057,84 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 				expect(updated).toContain("Reminder state: cancelled");
 				expect(updated).not.toContain("Reminder state: pending");
 			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test.each(["resolver", "settled paint", "pending paint"])("a failing %s leaves the rest of the viewer usable", async (surface) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const pending = surface === "pending paint";
+			const brokenTool = pending ? "schedule_reminder" : "team_status";
+			let attempts = 0;
+			let timer: ReturnType<typeof setInterval> | undefined;
+			let repaint: (() => void) | undefined;
+			const component: Component = {
+				invalidate() {},
+				render() {
+					attempts += 1;
+					throw new Error("paint failure");
+				},
+			};
+			const session = await childSessionWithRenderer(cwd, (name, next) => {
+				if (name !== brokenTool) return next();
+				if (surface === "resolver") {
+					attempts += 1;
+					throw new Error("resolver failure");
+				}
+				return {
+					renderCall: (_args, _theme, context) => {
+						if (!pending) return component;
+						if (!context.isPartial) {
+							clearInterval(timer);
+							timer = undefined;
+						}
+						if (!context.executionStarted || !context.isPartial) return new Text("Not running", 0, 0);
+						repaint = context.invalidate;
+						timer ??= setInterval(repaint, 10);
+						timer.unref();
+						return component;
+					},
+				};
+			}, registerRenderingFixture("team_send_message", {
+				renderResult: (_result, options) => new Text(options.expanded ? "Neighbor details" : "Neighbor summary", 0, 0),
+			}));
+			try {
+				let renderRequests = 0;
+				const receipt = toolResult({ toolCallId: "broken", toolName: brokenTool, text: "Stored receipt for broken row" });
+				const harness = buildHarness([
+					assistantCalls({ id: "broken", name: brokenTool, arguments: {} }),
+					...(pending ? [] : [receipt]),
+					assistantCalls({ id: "neighbor", name: "team_send_message", arguments: {} }),
+					toolResult({ toolCallId: "neighbor", toolName: "team_send_message", text: "Neighbor plain receipt" }),
+				], { session, status: pending ? "running" : "idle", requestRender: () => { renderRequests += 1; } });
+				if (pending) harness.agent.activeTools.set("broken", brokenTool);
+				const firstView = harness.text();
+				expect(firstView).toContain(pending ? brokenTool : "Stored receipt for broken row");
+				expect(firstView).toContain("Neighbor summary");
+				if (pending) {
+					expect(repaint).toBeFunction();
+					expect(timer).toBeUndefined();
+					const requestsAfterFailure = renderRequests;
+					repaint?.();
+					expect(renderRequests).toBe(requestsAfterFailure);
+					harness.agent.activeTools.clear();
+					harness.agent.conversationMessages.push(receipt);
+				}
+				harness.agent.conversationMessages.push(assistantText("The viewer still draws new output"));
+				harness.press(CTRL_O);
+				const expanded = harness.text(120);
+				expect(expanded).toContain("Stored receipt for broken row");
+				expect(expanded).toContain("Neighbor details");
+				expect(expanded).toContain("The viewer still draws new output");
+				harness.press(CTRL_O);
+				expect(harness.text()).toContain("Neighbor summary");
+				harness.press("\x1b");
+				repaint?.();
+				expect(attempts).toBe(1);
+				expect(timer).toBeUndefined();
+			} finally {
+				clearInterval(timer);
 				session.dispose();
 			}
 		});
