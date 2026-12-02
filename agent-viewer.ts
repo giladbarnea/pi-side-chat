@@ -197,6 +197,7 @@ class OverlayToolExecution extends ToolExecutionComponent {
 
 class RichToolRow {
 	private readonly component: OverlayToolExecution;
+	private readonly refreshReminderState: boolean;
 	private started = false;
 	private settled = false;
 	private partial: ToolResultLike | undefined;
@@ -210,6 +211,7 @@ class RichToolRow {
 		expanded: boolean,
 		repaint: () => void,
 	) {
+		this.refreshReminderState = call.name === "schedule_reminder";
 		// Pi 1.5 and 1.6 only use this TUI dependency to request a repaint. Invalidate our
 		// own row and transcript caches too; otherwise timer and preview updates stay stale.
 		const ui = {
@@ -272,6 +274,8 @@ class RichToolRow {
 			this.partial = this.settled ? undefined : partial;
 			this.rendered = undefined;
 		}
+		// A later child message can mean a previously scheduled reminder was cancelled or delivered.
+		if (this.refreshReminderState && this.settled) return this.component.render(width);
 		if (this.rendered?.width !== width) this.rendered = { width, lines: this.component.render(width) };
 		return this.rendered.lines;
 	}
@@ -858,14 +862,13 @@ export class AgentViewer implements Component {
 		);
 	}
 
-	/**
-	 * The renderer chain Pi's own transcript and HTML export resolve for this tool. Only a renderer
-	 * an extension installed replaces the overlay's view; Pi's built-in one alone does not.
-	 */
 	private createRichToolRow(call: ToolCallPart, session: AgentSession): RichToolRow | undefined {
-		const builtIn = session.getToolDefinition(call.name);
-		const renderers = session.extensionRunner.resolveToolRenderers(call.name, () => builtIn);
-		if (!renderers || renderers === builtIn) return undefined;
+		const definition = session.getToolDefinition(call.name);
+		const renderers = session.extensionRunner.resolveToolRenderers(call.name, () => definition);
+		if (!renderers) return undefined;
+		// Bash and Code Mode keep Side's historical view unless a resolver overrides Pi's renderer.
+		if (renderers === definition && (call.name === "bash" || call.name === "codemode")) return undefined;
+		if (!renderers.renderCall && !renderers.renderResult) return undefined;
 		return new RichToolRow(call, renderers, session.sessionManager.getCwd(), this.toolsExpanded, () =>
 			this.requestToolRedraw(),
 		);
