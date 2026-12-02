@@ -197,6 +197,7 @@ class OverlayToolExecution extends ToolExecutionComponent {
 
 class RichToolRow {
 	private readonly component: OverlayToolExecution;
+	private readonly refreshReminderState: boolean;
 	private started = false;
 	private settled = false;
 	private partial: ToolResultLike | undefined;
@@ -209,7 +210,9 @@ class RichToolRow {
 		cwd: string,
 		expanded: boolean,
 		repaint: () => void,
+		private readonly allowPlainFallback: boolean,
 	) {
+		this.refreshReminderState = call.name === "schedule_reminder";
 		// Pi 1.5 and 1.6 only use this TUI dependency to request a repaint. Invalidate our
 		// own row and transcript caches too; otherwise timer and preview updates stay stale.
 		const ui = {
@@ -252,7 +255,7 @@ class RichToolRow {
 		finalResult: ToolResultLike | undefined,
 		active: boolean,
 		partial: ToolResultLike | undefined,
-	): readonly string[] {
+	): readonly string[] | undefined {
 		if (!this.started && active && !finalResult) {
 			this.started = true;
 			this.component.markExecutionStarted();
@@ -272,8 +275,18 @@ class RichToolRow {
 			this.partial = this.settled ? undefined : partial;
 			this.rendered = undefined;
 		}
-		if (this.rendered?.width !== width) this.rendered = { width, lines: this.component.render(width) };
-		return this.rendered.lines;
+		// A later child message can mean a previously scheduled reminder was cancelled or delivered.
+		const refreshState = this.refreshReminderState && this.settled;
+		if (!refreshState && this.rendered?.width === width) return this.rendered.lines;
+		let lines: readonly string[];
+		try {
+			lines = this.component.render(width);
+		} catch (error) {
+			if (!this.allowPlainFallback) throw error;
+			return undefined;
+		}
+		if (!refreshState) this.rendered = { width, lines };
+		return lines;
 	}
 }
 
@@ -297,7 +310,7 @@ export class AgentViewer implements Component {
 	private renderedContent: { key: string; lines: string[] } | undefined;
 	/** Pi's expand action toggles the rows that installed renderers draw, as in the main transcript. */
 	private toolsExpanded = false;
-	/** Renderers keep state per call, so each call keeps its component. Undefined: no renderer installed. */
+	/** Renderers keep state per call. Undefined: no compatible renderer, including one that failed. */
 	private readonly richToolRows = new Map<string, RichToolRow | undefined>();
 
 	constructor(
@@ -850,24 +863,42 @@ export class AgentViewer implements Component {
 		if (!usesRichToolRenderer(call.name) || !isSteerableAgent(agent) || !agent.session) return undefined;
 		if (!this.richToolRows.has(call.id))
 			this.richToolRows.set(call.id, this.createRichToolRow(call, agent.session));
-		return this.richToolRows.get(call.id)?.render(
+		const row = this.richToolRows.get(call.id);
+		if (!row) return undefined;
+		const lines = row.render(
 			width,
 			result,
 			agent.activeTools.has(call.id),
 			agent.liveToolUpdates?.partialResults.get(call.id),
 		);
+		if (lines === undefined) {
+			this.richToolRows.set(call.id, undefined);
+			row.dispose();
+		}
+		return lines;
 	}
 
-	/**
-	 * The renderer chain Pi's own transcript and HTML export resolve for this tool. Only a renderer
-	 * an extension installed replaces the overlay's view; Pi's built-in one alone does not.
-	 */
 	private createRichToolRow(call: ToolCallPart, session: AgentSession): RichToolRow | undefined {
-		const builtIn = session.getToolDefinition(call.name);
-		const renderers = session.extensionRunner.resolveToolRenderers(call.name, () => builtIn);
-		if (!renderers || renderers === builtIn) return undefined;
-		return new RichToolRow(call, renderers, session.sessionManager.getCwd(), this.toolsExpanded, () =>
-			this.requestToolRedraw(),
+		const definition = session.getToolDefinition(call.name);
+		const teamOrReminder = call.name !== "bash" && call.name !== "codemode";
+		let renderers: ToolRenderers | undefined;
+		try {
+			renderers = session.extensionRunner.resolveToolRenderers(call.name, () => definition);
+		} catch (error) {
+			if (!teamOrReminder) throw error;
+			return undefined;
+		}
+		if (!renderers) return undefined;
+		// Bash and Code Mode keep Side's historical view unless a resolver overrides Pi's renderer.
+		if (renderers === definition && !teamOrReminder) return undefined;
+		if (!renderers.renderCall && !renderers.renderResult) return undefined;
+		return new RichToolRow(
+			call,
+			renderers,
+			session.sessionManager.getCwd(),
+			this.toolsExpanded,
+			() => this.requestToolRedraw(),
+			teamOrReminder,
 		);
 	}
 }

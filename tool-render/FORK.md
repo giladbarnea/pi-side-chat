@@ -103,12 +103,12 @@ is also what keeps the module renderable under a test theme.
 - `AgentViewer.messageLines()` — the transcript body.
 - `describeAssistantPart()` — the one-line activity row under the editor.
 
-A live child's `bash` and `codemode` rows are the exception. When an extension in the child
-session, such as pi-pretty-bash or pretty-codemode, installs a renderer for the tool,
-`AgentViewer` resolves the child's renderer chain the way Pi's transcript does and draws the row
-with Pi's `ToolExecutionComponent`, one per call. Pi's expand action (`app.tools.expand`) toggles
-them. Pi's built-in renderer alone does not replace this module. An ended child has no
-live session and always renders here.
+While a child is running or idle, `AgentViewer` can draw Bash, Code Mode, team and reminder
+calls using the child's own renderer chain and Pi's `ToolExecutionComponent`. Bash and Code Mode
+still require an override of Pi's renderer. Pi's expand action (`app.tools.expand`) toggles
+these rows. Calls without a compatible renderer and calls from an ended child still render here.
+Todo stays on the generic preview because its call renderer resolves task IDs in the foreground
+session, which can name a different task than the child's.
 
 `AgentViewer` memoizes rendered content, because rich diff rendering is far too costly for the
 widget's 100 ms tick. The memo key covers width, message count, the last message's content

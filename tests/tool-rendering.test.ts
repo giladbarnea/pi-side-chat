@@ -5,7 +5,9 @@ import {
 	createAgentSessionServices,
 	initTheme,
 	SessionManager,
+	type ExtensionFactory,
 	type ToolRendererResolver,
+	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
@@ -157,6 +159,7 @@ function buildHarness(
 		rows?: number;
 		theme?: Theme;
 		session?: NonNullable<RunningAgent["session"]>;
+		requestRender?: () => void;
 	} = {},
 ): Harness {
 	// No extension draws any tool here, as in a child with no renderer installed.
@@ -198,7 +201,7 @@ function buildHarness(
 	const theme = options.theme ?? identityTheme();
 	const tui = {
 		terminal: { columns: 200, rows: options.rows ?? 400 },
-		requestRender: () => undefined,
+		requestRender: options.requestRender ?? (() => undefined),
 	} as unknown as TUI;
 	let terminalInput = (_data: string): unknown => undefined;
 	let widgetComponent: Component | undefined;
@@ -908,13 +911,17 @@ describe("overlay tool rendering — bounded and stable", () => {
 async function childSessionWithRenderer(
 	cwd: string,
 	resolver: ToolRendererResolver | undefined,
+	factory?: ExtensionFactory,
 ): Promise<NonNullable<RunningAgent["session"]>> {
 	const services = await createAgentSessionServices({
 		cwd,
 		agentDir: process.env.PI_CODING_AGENT_DIR!,
 		resourceLoaderOptions: {
 			noExtensions: true,
-			extensionFactories: resolver ? [(pi) => pi.registerToolRenderer(resolver)] : [],
+			extensionFactories: [(pi) => {
+				if (resolver) pi.registerToolRenderer(resolver);
+				factory?.(pi);
+			}],
 		},
 	});
 	const { session } = await createAgentSessionFromServices({
@@ -922,6 +929,15 @@ async function childSessionWithRenderer(
 		sessionManager: SessionManager.inMemory(cwd),
 	});
 	return session;
+}
+
+function registerRenderingFixture(name: string, renderers: ToolRenderers): ExtensionFactory {
+	return (pi) => pi.registerTool({
+		name, label: name, description: `${name} fixture`,
+		parameters: { type: "object", properties: {} },
+		execute: async () => { throw new Error("The overlay must not execute a tool"); },
+		...renderers,
+	});
 }
 
 /** Like pretty-codemode: a collapsed result shows counts, the expanded one the printed output. */
@@ -970,6 +986,159 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 		}));
 	});
 	afterAll(() => setKeybindings(originalKeybindings));
+
+	test("the child’s registered team tool draws its own response and expands with Pi’s key", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture("team_send_message", {
+				renderCall: () => new Text("Team Send · atlas", 0, 0),
+				renderResult: (_result, options) => new Text(options.expanded ? "Full message: check the synthetic index" : "Message to atlas", 0, 0),
+			}));
+			try {
+				const harness = buildHarness([
+					assistantCalls({ id: "send", name: "team_send_message", arguments: { targets: ["atlas"] } }),
+					toolResult({ toolCallId: "send", toolName: "team_send_message", text: "Stored receipt" }),
+				], { session });
+				const collapsed = harness.text();
+				expect(collapsed).toContain("Team Send · atlas");
+				expect(collapsed).toContain("Message to atlas");
+				expect(collapsed).not.toContain("Stored receipt");
+				harness.press(CTRL_O);
+				expect(harness.text()).toContain("Full message: check the synthetic index");
+				harness.press(CTRL_O);
+				expect(harness.text()).toBe(collapsed);
+				harness.agent.status = "posted";
+				expect(harness.text()).toContain("Stored receipt");
+				expect(harness.text()).not.toContain("Team Send · atlas");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test.each(["team_status", "todo"])("%s keeps its original preview without a compatible renderer", async (name) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const renderers = name === "todo" ? { renderCall: () => new Text("PARENT_ONLY_SUBJECT", 0, 0) } : {};
+			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture(name, renderers));
+			try {
+				const transcript = [
+					assistantCalls({ id: "fixture", name, arguments: { id: 1 } }),
+					toolResult({ toolCallId: "fixture", toolName: name, text: "Receipt for the child" }),
+				];
+				const preview = buildHarness(transcript).rawRows();
+				const harness = buildHarness(transcript, { session });
+				expect(harness.rawRows()).toEqual(preview);
+				harness.press(CTRL_O);
+				expect(harness.rawRows()).toEqual(preview);
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test("a scheduled reminder shows changed state when the child reports a cancellation", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			let state = "pending";
+			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture("schedule_reminder", {
+				renderCall: () => new Text("Schedule Reminder", 0, 0),
+				renderResult: () => ({ invalidate() {}, render: () => [`Reminder state: ${state}`] }),
+			}));
+			try {
+				const harness = buildHarness([
+					assistantCalls({ id: "schedule", name: "schedule_reminder", arguments: { delayMinutes: 20 } }),
+					toolResult({ toolCallId: "schedule", toolName: "schedule_reminder", text: "Stored receipt" }),
+				], { session, status: "running" });
+				expect(harness.text()).toContain("Reminder state: pending");
+				state = "cancelled";
+				harness.agent.conversationMessages.push(
+					assistantCalls({ id: "cancel", name: "cancel_reminders", arguments: { all: true } }),
+					toolResult({ toolCallId: "cancel", toolName: "cancel_reminders", text: "Cancelled reminder" }),
+				);
+				const updated = harness.text();
+				expect(updated).toContain("Reminder state: cancelled");
+				expect(updated).not.toContain("Reminder state: pending");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test.each(["resolver", "settled paint", "pending paint"])("a failing %s leaves the rest of the viewer usable", async (surface) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const pending = surface === "pending paint";
+			const brokenTool = pending ? "schedule_reminder" : "team_status";
+			let attempts = 0;
+			let timer: ReturnType<typeof setInterval> | undefined;
+			let repaint: (() => void) | undefined;
+			const component: Component = {
+				invalidate() {},
+				render() {
+					attempts += 1;
+					throw new Error("paint failure");
+				},
+			};
+			const session = await childSessionWithRenderer(cwd, (name, next) => {
+				if (name !== brokenTool) return next();
+				if (surface === "resolver") {
+					attempts += 1;
+					throw new Error("resolver failure");
+				}
+				return {
+					renderCall: (_args, _theme, context) => {
+						if (!pending) return component;
+						if (!context.isPartial) {
+							clearInterval(timer);
+							timer = undefined;
+						}
+						if (!context.executionStarted || !context.isPartial) return new Text("Not running", 0, 0);
+						repaint = context.invalidate;
+						timer ??= setInterval(repaint, 10);
+						timer.unref();
+						return component;
+					},
+				};
+			}, registerRenderingFixture("team_send_message", {
+				renderResult: (_result, options) => new Text(options.expanded ? "Neighbor details" : "Neighbor summary", 0, 0),
+			}));
+			try {
+				let renderRequests = 0;
+				const receipt = toolResult({ toolCallId: "broken", toolName: brokenTool, text: "Stored receipt for broken row" });
+				const harness = buildHarness([
+					assistantCalls({ id: "broken", name: brokenTool, arguments: {} }),
+					...(pending ? [] : [receipt]),
+					assistantCalls({ id: "neighbor", name: "team_send_message", arguments: {} }),
+					toolResult({ toolCallId: "neighbor", toolName: "team_send_message", text: "Neighbor plain receipt" }),
+				], { session, status: pending ? "running" : "idle", requestRender: () => { renderRequests += 1; } });
+				if (pending) harness.agent.activeTools.set("broken", brokenTool);
+				const firstView = harness.text();
+				expect(firstView).toContain(pending ? brokenTool : "Stored receipt for broken row");
+				expect(firstView).toContain("Neighbor summary");
+				if (pending) {
+					expect(repaint).toBeFunction();
+					expect(timer).toBeUndefined();
+					const requestsAfterFailure = renderRequests;
+					repaint?.();
+					expect(renderRequests).toBe(requestsAfterFailure);
+					harness.agent.activeTools.clear();
+					harness.agent.conversationMessages.push(receipt);
+				}
+				harness.agent.conversationMessages.push(assistantText("The viewer still draws new output"));
+				harness.press(CTRL_O);
+				const expanded = harness.text(120);
+				expect(expanded).toContain("Stored receipt for broken row");
+				expect(expanded).toContain("Neighbor details");
+				expect(expanded).toContain("The viewer still draws new output");
+				harness.press(CTRL_O);
+				expect(harness.text()).toContain("Neighbor summary");
+				harness.press("\x1b");
+				repaint?.();
+				expect(attempts).toBe(1);
+				expect(timer).toBeUndefined();
+			} finally {
+				clearInterval(timer);
+				session.dispose();
+			}
+		});
+	});
 
 	test("a live bash row is drawn by the renderer the child's session resolves, within the overlay width", async () => {
 		await withTemporaryAgentDir(async (cwd) => {
@@ -1072,13 +1241,13 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 		});
 	});
 
-	test("closing a viewer stops its pending renderer timer and retires its redraw callback", async () => {
+	test.each(["bash", "schedule_reminder"])("closing the viewer stops a pending %s renderer timer and retires its redraw callback", async (toolName) => {
 		await withTemporaryAgentDir(async (cwd) => {
 			type Timer = ReturnType<typeof setInterval>;
 			const timers = new Set<Timer>();
 			const invalidations: (() => void)[] = [];
 			let calls = 0;
-			const session = await childSessionWithRenderer(cwd, (name, next) => name === "bash" ? {
+			const renderers: ToolRenderers = {
 				renderCall: (_args, _theme, context) => {
 					calls += 1;
 					const state = context.state as { timer?: Timer };
@@ -1093,16 +1262,19 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 						clearInterval(state.timer);
 						timers.delete(state.timer);
 					}
-					return new Text("Bash running", 0, 0);
+					return new Text("Tool running", 0, 0);
 				},
-			} : next());
+			};
+			const session = toolName === "bash"
+				? await childSessionWithRenderer(cwd, (name, next) => name === toolName ? renderers : next())
+				: await childSessionWithRenderer(cwd, undefined, registerRenderingFixture(toolName, renderers));
 			try {
 				const harness = buildHarness([
-					assistantCalls({ id: "c", name: "bash", arguments: { command: "sleep 5" } }),
+					assistantCalls({ id: "c", name: toolName, arguments: {} }),
 				], { session, status: "running" });
-				harness.agent.activeTools.set("c", "bash");
+				harness.agent.activeTools.set("c", toolName);
 				for (let attempt = 0; attempt < 5; attempt += 1) {
-					expect(harness.text()).toContain("Bash running");
+					expect(harness.text()).toContain("Tool running");
 					harness.press("\x1b");
 					await Promise.resolve();
 				}

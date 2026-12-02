@@ -18,9 +18,27 @@ export type UIContext = ExtensionCommandContext["ui"];
 
 export type AgentCommandName = "side" | "side-attach";
 
-/** @example usesRichToolRenderer("bash") // true */
+const RICH_TOOL_NAMES = new Set([
+	"bash",
+	"codemode",
+	"team_spawn",
+	"team_list",
+	"team_resume",
+	"team_add_teammates",
+	"team_update_teammates",
+	"team_send_message",
+	"send_main_message",
+	"team_status",
+	"team_log",
+	"team_shutdown",
+	"schedule_reminder",
+	"list_reminders",
+	"cancel_reminders",
+]);
+
+/** @example usesRichToolRenderer("team_status") // true */
 export function usesRichToolRenderer(name: string): boolean {
-	return name === "bash" || name === "codemode";
+	return RICH_TOOL_NAMES.has(name);
 }
 export type MainContextState = "separate" | "will-squash" | "squashed" | "rebased";
 export type AgentStatus =
