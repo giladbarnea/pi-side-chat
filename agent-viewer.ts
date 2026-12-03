@@ -212,7 +212,7 @@ class RichToolRow {
 		repaint: () => void,
 		private readonly allowPlainFallback: boolean,
 	) {
-		this.refreshReminderState = call.name === "schedule_reminder";
+		this.refreshReminderState = call.name === "schedule_wake" || call.name === "schedule_reminder";
 		// Pi 1.5 and 1.6 only use this TUI dependency to request a repaint. Invalidate our
 		// own row and transcript caches too; otherwise timer and preview updates stay stale.
 		const ui = {

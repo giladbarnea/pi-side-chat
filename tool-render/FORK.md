@@ -103,7 +103,7 @@ is also what keeps the module renderable under a test theme.
 - `AgentViewer.messageLines()` — the transcript body.
 - `describeAssistantPart()` — the one-line activity row under the editor.
 
-While a child is running or idle, `AgentViewer` can draw Bash, Code Mode, team and reminder
+While a child is running or idle, `AgentViewer` can draw Bash, Code Mode, team and wake
 calls using the child's own renderer chain and Pi's `ToolExecutionComponent`. Bash and Code Mode
 still require an override of Pi's renderer. Pi's expand action (`app.tools.expand`) toggles
 these rows. Calls without a compatible renderer and calls from an ended child still render here.

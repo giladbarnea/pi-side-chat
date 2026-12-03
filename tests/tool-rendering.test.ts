@@ -1035,23 +1035,47 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 		});
 	});
 
-	test("a scheduled reminder shows changed state when the child reports a cancellation", async () => {
+	test.each(["list_wakes", "cancel_wakes"])("the child’s registered %s draws its own row", async (name) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture(name, {
+				renderCall: () => new Text(`${name} header`, 0, 0),
+				renderResult: () => new Text(`${name} body`, 0, 0),
+			}));
+			try {
+				const harness = buildHarness([
+					assistantCalls({ id: "wake", name, arguments: { all: true } }),
+					toolResult({ toolCallId: "wake", toolName: name, text: "Stored receipt" }),
+				], { session });
+				const rendered = harness.text();
+				expect(rendered).toContain(`${name} header`);
+				expect(rendered).toContain(`${name} body`);
+				expect(rendered).not.toContain("Stored receipt");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	test.each([
+		["schedule_wake", "cancel_wakes"],
+		["schedule_reminder", "cancel_reminders"],
+	])("a scheduled %s row shows changed state when the child reports a cancellation", async (scheduleName, cancelName) => {
 		await withTemporaryAgentDir(async (cwd) => {
 			let state = "pending";
-			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture("schedule_reminder", {
-				renderCall: () => new Text("Schedule Reminder", 0, 0),
+			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture(scheduleName, {
+				renderCall: () => new Text("Schedule Wake", 0, 0),
 				renderResult: () => ({ invalidate() {}, render: () => [`Reminder state: ${state}`] }),
 			}));
 			try {
 				const harness = buildHarness([
-					assistantCalls({ id: "schedule", name: "schedule_reminder", arguments: { delayMinutes: 20 } }),
-					toolResult({ toolCallId: "schedule", toolName: "schedule_reminder", text: "Stored receipt" }),
+					assistantCalls({ id: "schedule", name: scheduleName, arguments: { delayMinutes: 20 } }),
+					toolResult({ toolCallId: "schedule", toolName: scheduleName, text: "Stored receipt" }),
 				], { session, status: "running" });
 				expect(harness.text()).toContain("Reminder state: pending");
 				state = "cancelled";
 				harness.agent.conversationMessages.push(
-					assistantCalls({ id: "cancel", name: "cancel_reminders", arguments: { all: true } }),
-					toolResult({ toolCallId: "cancel", toolName: "cancel_reminders", text: "Cancelled reminder" }),
+					assistantCalls({ id: "cancel", name: cancelName, arguments: { all: true } }),
+					toolResult({ toolCallId: "cancel", toolName: cancelName, text: "Cancelled reminder" }),
 				);
 				const updated = harness.text();
 				expect(updated).toContain("Reminder state: cancelled");
