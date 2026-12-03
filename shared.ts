@@ -34,6 +34,9 @@ const RICH_TOOL_NAMES = new Set([
 	"schedule_reminder",
 	"list_reminders",
 	"cancel_reminders",
+	"schedule_wake",
+	"list_wakes",
+	"cancel_wakes",
 ]);
 
 /** @example usesRichToolRenderer("team_status") // true */
