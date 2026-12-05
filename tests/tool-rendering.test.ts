@@ -769,9 +769,9 @@ describe("overlay tool rendering — failures read as failures", () => {
 	});
 
 	test.each([
-		["Pi 1.5.0 and earlier", "Command timed out after 3 seconds", "✗ timeout 3s"],
+		["no background writer", "Command timed out after 3 seconds", "✗ timeout 3s"],
 		[
-			"Pi 1.5.1 and later, background writer",
+			"background writer",
 			"Command timed out after 1 seconds. The shell exited with code 0 after 0 seconds, but background processes it started kept writing output until the timeout.",
 			"✗ timeout 1s",
 		],
