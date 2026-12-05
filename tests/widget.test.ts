@@ -851,6 +851,40 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 		);
 	});
 
+	test("draws a failed snapshot's Error line in the theme's error color", () => {
+		const truecolor: Record<string, string> = { error: "224;108;117", dim: "74;80;90", muted: "118;118;118" };
+		const theme = {
+			fg: (color: string, text: string) => `\x1b[38;2;${truecolor[color] ?? "1;2;3"}m${text}\x1b[39m`,
+			bold: (text: string) => text,
+			italic: (text: string) => text,
+			underline: (text: string) => text,
+			strikethrough: (text: string) => text,
+		} as unknown as Theme;
+		const harness = buildIdleHarness();
+		const failedMessage = harness.agent.pendingSquashMessage;
+		if (!failedMessage) throw new Error("Idle harness did not provide a failed result");
+		harness.agent.status = "posted";
+		harness.agent.error = "503 Service Unavailable";
+		failedMessage.details.ok = false;
+		harness.widget.addCompleted(harness.agent, failedMessage, { squashable: false });
+		let component: Component | undefined;
+		harness.widget.setUI({
+			onTerminalInput: () => () => undefined,
+			getEditorText: () => "",
+			setWidget: (_key: string, content: unknown) => {
+				if (typeof content === "function") component = content({ requestRender: () => undefined }, theme);
+			},
+		} as unknown as UIContext);
+		harness.widget.update();
+		const line = component?.render(120).find((row) => row.includes("Error: 503")) ?? "";
+		const beforeText = line.slice(0, line.indexOf("Error: 503"));
+		const foregrounds = [...beforeText.matchAll(/\x1b\[(38;2;[\d;]+|39)m/g)].map((match) => match[1]);
+
+		expect(foregrounds.at(-1), `Expected the Error text's effective foreground to be error; row: ${JSON.stringify(line)}`).toBe(
+			`38;2;${truecolor.error}`,
+		);
+	});
+
 	test("renders an idle agent as a distinct turn-complete entry with its response preview", () => {
 		const harness = buildIdleHarness();
 		const lines = harness.widgetComponent().render(120);

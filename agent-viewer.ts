@@ -125,7 +125,12 @@ function describeAssistantPart(part: AssistantContentPart): ActivityDescription 
 	return { text: describeToolCall(part as ToolCallPart), truncation: "middle" };
 }
 
-export function renderActivity(description: ActivityDescription, width: number, theme: Theme): string {
+export function renderActivity(
+	description: ActivityDescription,
+	width: number,
+	theme: Theme,
+	color: "dim" | "error" = "dim",
+): string {
 	if (width <= 0) return "";
 	const limit = Math.min(4096, Math.max(128, width * 4));
 	const text = description.text;
@@ -135,16 +140,16 @@ export function renderActivity(description: ActivityDescription, width: number, 
 			? `${text.slice(0, limit - 1)}…`
 			: `${text.slice(0, Math.ceil((limit - 1) / 2))}…${text.slice(-Math.floor((limit - 1) / 2))}`;
 	const normalized = bounded.replace(/\s+/g, " ").trim();
-	const dim = (text: string) => theme.fg("dim", text);
-	const markdown = new Markdown(normalized, 0, 0, dimMarkdownThemeFromTheme(theme), { color: dim });
+	const tone = (text: string) => theme.fg(color, text);
+	const markdown = new Markdown(normalized, 0, 0, previewMarkdownTheme(theme, color), { color: tone });
 	const rendered = markdown
 		.render(Math.max(width, visibleWidth(normalized)))
 		.map(trimRenderedLine)
 		.filter((line) => visibleWidth(line) > 0)
 		.join(" ");
 	return description.truncation === "tail"
-		? truncateToWidth(rendered, width, dim("..."))
-		: truncateMiddle(rendered, width, dim(MIDDLE_TRUNCATION_PLACEHOLDER));
+		? truncateToWidth(rendered, width, tone("..."))
+		: truncateMiddle(rendered, width, tone(MIDDLE_TRUNCATION_PLACEHOLDER));
 }
 
 function trimRenderedLine(line: string): string {
@@ -962,19 +967,19 @@ function agentFailed(agent: ViewableAgent): boolean {
 	return agent.error !== undefined || (!isRunningAgent(agent) && !agent.ok);
 }
 
-function dimMarkdownThemeFromTheme(theme: Theme): MarkdownTheme {
-	const dim = (text: string) => theme.fg("dim", text);
+function previewMarkdownTheme(theme: Theme, color: "dim" | "error"): MarkdownTheme {
+	const tone = (text: string) => theme.fg(color, text);
 	return {
-		heading: (text) => theme.bold(dim(text)),
-		link: (text) => theme.underline(dim(text)),
-		linkUrl: dim,
+		heading: (text) => theme.bold(tone(text)),
+		link: (text) => theme.underline(tone(text)),
+		linkUrl: tone,
 		code: (text) => theme.fg("mdCode", text),
-		codeBlock: dim,
-		codeBlockBorder: dim,
-		quote: dim,
-		quoteBorder: dim,
-		hr: dim,
-		listBullet: dim,
+		codeBlock: tone,
+		codeBlockBorder: tone,
+		quote: tone,
+		quoteBorder: tone,
+		hr: tone,
+		listBullet: tone,
 		bold: (text) => theme.bold(text),
 		italic: (text) => theme.italic(text),
 		underline: (text) => theme.underline(text),
