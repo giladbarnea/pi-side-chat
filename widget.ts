@@ -824,13 +824,12 @@ export class UserAgentWidget {
 			.join(" ");
 		const activityPrefix = `${indent}   ⎿  `;
 		const activityWidth = Math.max(0, width - visibleWidth(activityPrefix));
-		const preview = this.renderActivityPreview(agent, activityWidth, theme);
-		const activityText = ok ? preview : theme.fg("error", preview);
-		const activity = `${theme.fg("dim", indent)}   ${theme.fg("dim", "⎿  ")}${activityText}`;
+		const preview = this.renderActivityPreview(agent, ok, activityWidth, theme);
+		const activity = `${theme.fg("dim", indent)}   ${theme.fg("dim", "⎿  ")}${preview}`;
 		return [truncateToWidth(header, width), truncateToWidth(activity, width)];
 	}
 
-	private renderActivityPreview(agent: ViewableAgent, width: number, theme: Theme): string {
+	private renderActivityPreview(agent: ViewableAgent, ok: boolean, width: number, theme: Theme): string {
 		const running = isRunningAgent(agent);
 		const source = isLiveAgent(agent) ? agent.latestFinalizedMessage : agent.responseText;
 		const status = running ? agent.status : agent.ok;
@@ -849,7 +848,7 @@ export class UserAgentWidget {
 						: agent.responseText || (paneLabel ? `runs in ${paneLabel}` : ""),
 					truncation: "tail" as const,
 				};
-		const text = renderActivity(description, width, theme);
+		const text = renderActivity(description, width, theme, ok ? "dim" : "error");
 		this.activityPreviews.set(agent, {
 			source,
 			status,
