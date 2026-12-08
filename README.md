@@ -69,7 +69,7 @@ Every side chat gets a row in a widget under the editor: status, task, model, tu
 
 <br>
 
-Press `←` or `↓` from the editor to focus the widget. The selected row shows a short session ID and offers the same actions as the overlay. Press `Enter` to open the full conversation, streaming live and following the tail as it grows. Tool calls render as proper views — `read`, `edit`, `write`, `grep`, `find`, `ls`, and `bash` each get a dedicated format, everything else a readable generic one. While a side chat is running or idle, the child’s installed Bash, Code Mode, team and wake renderers draw those rows instead. `Ctrl+o` (Pi’s expand key by default) toggles their detail, just as in the main transcript.
+Press `←` or `↓` from the editor to focus the widget. The selected row shows a short session ID and offers the same actions as the overlay. Press `Enter` to open the full conversation, streaming live and following the tail as it grows. Tool calls render as proper views — `read`, `edit`, `write`, `grep`, `find`, `ls`, and `bash` each get a dedicated format, everything else a readable generic one. While a side chat is running or idle, the child’s installed Bash, Code Mode, team, wake, Context Meter, Keep Cache Warm and Self Edit renderers draw those rows instead. `Ctrl+o` (Pi’s expand key by default) toggles their detail, just as in the main transcript.
 
 [![The side chat overlay: a rendered bash call, its output, a todo update, and the final response, over the dimmed main conversation](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay.png)](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay.png)
 

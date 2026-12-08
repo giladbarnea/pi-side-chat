@@ -885,17 +885,17 @@ export class AgentViewer implements Component {
 
 	private createRichToolRow(call: ToolCallPart, session: AgentSession): RichToolRow | undefined {
 		const definition = session.getToolDefinition(call.name);
-		const teamOrReminder = call.name !== "bash" && call.name !== "codemode";
+		const allowPlainFallback = call.name !== "bash" && call.name !== "codemode";
 		let renderers: ToolRenderers | undefined;
 		try {
 			renderers = session.extensionRunner.resolveToolRenderers(call.name, () => definition);
 		} catch (error) {
-			if (!teamOrReminder) throw error;
+			if (!allowPlainFallback) throw error;
 			return undefined;
 		}
 		if (!renderers) return undefined;
 		// Bash and Code Mode keep Side's historical view unless a resolver overrides Pi's renderer.
-		if (renderers === definition && !teamOrReminder) return undefined;
+		if (renderers === definition && !allowPlainFallback) return undefined;
 		if (!renderers.renderCall && !renderers.renderResult) return undefined;
 		return new RichToolRow(
 			call,
@@ -903,7 +903,7 @@ export class AgentViewer implements Component {
 			session.sessionManager.getCwd(),
 			this.toolsExpanded,
 			() => this.requestToolRedraw(),
-			teamOrReminder,
+			allowPlainFallback,
 		);
 	}
 }

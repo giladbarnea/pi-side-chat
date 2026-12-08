@@ -1131,6 +1131,61 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 		});
 	});
 
+	const CONTEXT_AND_CACHE_TOOLS = [
+		"team_remove_teammates",
+		"keep_cache_warm",
+		"context_meter",
+		"context_outline",
+		"context_read",
+		"edit_context",
+	];
+
+	test.each(CONTEXT_AND_CACHE_TOOLS)("%s draws the child’s call and result with the child’s renderer, not the parent’s", async (name) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const fixture = (owner: string) => registerRenderingFixture(name, {
+				renderCall: (args: { subject?: string }) => new Text(`${owner} renderer call: ${args.subject}`, 0, 0),
+				renderResult: (result) => new Text(`${owner} renderer result: ${result.content[0]?.type === "text" ? result.content[0].text : ""}`, 0, 0),
+			});
+			const transcript = (owner: string) => [
+				assistantCalls({ id: "same-call", name, arguments: { subject: `${owner}_ONLY_SUBJECT` } }),
+				toolResult({ toolCallId: "same-call", toolName: name, text: `${owner}_ONLY_RESULT` }),
+			];
+			const parent = await childSessionWithRenderer(cwd, undefined, fixture("PARENT"));
+			const child = await childSessionWithRenderer(cwd, undefined, fixture("CHILD"));
+			try {
+				expect(buildHarness(transcript("PARENT"), { session: parent }).text()).toContain("PARENT renderer result: PARENT_ONLY_RESULT");
+				const rendered = buildHarness(transcript("CHILD"), { session: child }).text();
+				expect(rendered).toContain("CHILD renderer call: CHILD_ONLY_SUBJECT");
+				expect(rendered).toContain("CHILD renderer result: CHILD_ONLY_RESULT");
+				expect(rendered).not.toContain("PARENT");
+			} finally {
+				child.dispose();
+				parent.dispose();
+			}
+		});
+	});
+
+	test.each(CONTEXT_AND_CACHE_TOOLS)("a %s renderer that throws while painting falls back to the overlay’s own row", async (name) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture(name, {
+				renderCall: () => new Text(`${name} header`, 0, 0),
+				renderResult: () => ({ invalidate() {}, render: () => { throw new Error("paint failure"); } }),
+			}));
+			try {
+				const transcript = [
+					assistantCalls({ id: "fixture", name, arguments: { minutes: 20 } }),
+					toolResult({ toolCallId: "fixture", toolName: name, text: "Stored receipt" }),
+				];
+				const preview = buildHarness(transcript).rawRows();
+				const harness = buildHarness(transcript, { session });
+				expect(harness.rawRows()).toEqual(preview);
+				expect(harness.text()).toContain("Stored receipt");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
 	test.each([
 		["schedule_wake", "cancel_wakes"],
 		["schedule_reminder", "cancel_reminders"],
