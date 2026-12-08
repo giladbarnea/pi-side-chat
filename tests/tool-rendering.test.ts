@@ -821,6 +821,69 @@ describe("overlay tool rendering — failures read as failures", () => {
 	});
 });
 
+describe("activity line renders Markdown after cutting (pi-simple-team#76)", () => {
+	// Zero-width, like real ANSI bold, so a styled fragment keeps its width.
+	const bold = (text: string) => `\x1b[1m${text}\x1b[22m`;
+	function boldTheme(): Theme {
+		const theme = identityTheme();
+		theme.bold = bold;
+		return theme;
+	}
+	const filler = "x ".repeat(25);
+	const activity = (text: string, truncation: "tail" | "middle", width = 40) => renderActivity({ text, truncation }, width, boldTheme());
+
+	test.each([
+		["Foo **bar ... baz", `Foo **bar ${filler}end** ${filler}baz`],
+		["Foo **bar baz ... qux**", `Foo **bar baz ${filler}qux**`],
+	])("a ** whose partner is cut off stays literal: %s", (_example, text) => {
+		const line = activity(text, "middle");
+		expect(line).not.toContain("\x1b[1m");
+		expect(line).toStartWith("Foo **bar");
+		expect(line).toContain("…");
+	});
+
+	test("a complete bold span on either side still renders: Foo **bar baz** ... qux", () => {
+		expect(activity(`Foo **bar baz** ${filler}qux`, "middle")).toStartWith(`Foo ${bold("bar baz")}`);
+		expect(activity(`Foo ${filler}**bar** qux`, "middle")).toEndWith(`${bold("bar")} qux`);
+	});
+
+	test("tail truncation cuts before rendering too", () => {
+		const line = activity(`Foo **bar ${filler}baz**`, "tail");
+		expect(line).not.toContain("\x1b[1m");
+		expect(line).toStartWith("Foo **bar");
+		expect(line).toEndWith("...");
+	});
+
+	test("a line that fits renders whole, as before", () => {
+		expect(activity("Foo **bar** baz", "middle")).toBe(`Foo ${bold("bar")} baz`);
+		expect(activity("Foo **bar**\n\nbaz", "tail")).toBe(`Foo ${bold("bar")} baz`);
+	});
+
+	test("a failed row's color reaches both sides of the cut; the marker stays dim", () => {
+		const theme = boldTheme();
+		theme.fg = (color: string, text: string) => `<${color}>${text}</${color}>`;
+		const error = `Error: 503 **Service ${filler}Unavailable** retry later`;
+		const middle = renderActivity({ text: error, truncation: "middle" }, 40, theme, "error");
+		expect(middle).toMatch(/^<error>Error: 503 \*\*Service[^<]*<\/error><dim>…<\/dim><error>[^<]*retry later<\/error>$/);
+		const tail = renderActivity({ text: error, truncation: "tail" }, 40, theme, "error");
+		expect(tail).toMatch(/^<error>Error: 503 \*\*Service[^<]*<\/error><dim>\.\.\.<\/dim>$/);
+		expect(renderActivity({ text: "Error: 503", truncation: "tail" }, 40, theme, "error")).toBe("<error>Error: 503</error>");
+	});
+
+	test("every width yields one line that fits", () => {
+		const texts = [`Foo **bar baz** ${filler}qux`, `日本語 ${"全角 ".repeat(30)} 🚀 end`, `- item\n# heading ${filler}`];
+		for (const text of texts) {
+			for (const truncation of ["tail", "middle"] as const) {
+				for (const width of [1, 2, 3, 4, 5, 9, 40, 80]) {
+					const line = activity(text, truncation, width);
+					expect(line, `${truncation} ${width} ${text}`).not.toContain("\n");
+					expect(visibleWidth(line), `${truncation} ${width} ${text}`).toBeLessThanOrEqual(width);
+				}
+			}
+		}
+	});
+});
+
 describe("overlay tool rendering — bounded and stable", () => {
 	test("activity formatting receives bounded text and preserves the requested ends", () => {
 		const formatted: string[] = [];
@@ -838,6 +901,18 @@ describe("overlay tool rendering — bounded and stable", () => {
 		expect(middle).toContain("…");
 		expect(middle.length).toBeLessThanOrEqual(80);
 		expect(Math.max(...formatted.map((part) => part.length))).toBeLessThanOrEqual(4096);
+	});
+
+	test("redraw cost: Markdown formats only the text the line shows", () => {
+		const formatted: string[] = [];
+		const theme = identityTheme();
+		theme.fg = (_color, text) => { formatted.push(text); return text; };
+		const text = `HEAD ${"x ".repeat(25_000)} TAIL`;
+		for (const truncation of ["tail", "middle"] as const) {
+			formatted.length = 0;
+			renderActivity({ text, truncation }, 80, theme);
+			expect(Math.max(...formatted.map((part) => visibleWidth(part))), truncation).toBeLessThanOrEqual(80);
+		}
 	});
 
 	test("a huge result does not become a huge transcript", () => {

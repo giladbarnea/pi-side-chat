@@ -125,6 +125,10 @@ function describeAssistantPart(part: AssistantContentPart): ActivityDescription 
 	return { text: describeToolCall(part as ToolCallPart), truncation: "middle" };
 }
 
+/**
+ * One line of activity in `color`. The raw text is cut to the width first and each kept side renders as Markdown on its own
+ * (pi-simple-team#76), so markup whose partner was cut off stays literal. The omission marker is plain dim text.
+ */
 export function renderActivity(
 	description: ActivityDescription,
 	width: number,
@@ -133,49 +137,45 @@ export function renderActivity(
 ): string {
 	if (width <= 0) return "";
 	const limit = Math.min(4096, Math.max(128, width * 4));
-	const text = description.text;
-	const bounded = text.length <= limit
-		? text
-		: description.truncation === "tail"
-			? `${text.slice(0, limit - 1)}…`
-			: `${text.slice(0, Math.ceil((limit - 1) / 2))}…${text.slice(-Math.floor((limit - 1) / 2))}`;
-	const normalized = bounded.replace(/\s+/g, " ").trim();
+	const { text, truncation } = description;
+	const omitted = text.length > limit;
+	const headLength = truncation === "tail" ? limit : Math.ceil(limit / 2);
+	const head = collapseWhitespace(omitted ? text.slice(0, headLength) : text);
+	if (!omitted && visibleWidth(head) <= width) return renderMarkdownLine(head, theme, color);
+	const tail = collapseWhitespace(omitted ? text.slice(Math.ceil(limit / 2) - limit) : text);
+	const marker = truncation === "tail" ? "..." : MIDDLE_TRUNCATION_PLACEHOLDER;
+	const room = width - visibleWidth(marker);
+	if (room <= 0) return theme.fg("dim", sliceByColumn(marker, 0, width));
+	const headWidth = truncation === "tail" ? room : Math.ceil(room / 2);
+	const tailWidth = room - headWidth;
+	return [
+		renderMarkdownLine(sliceByColumn(head, 0, headWidth, true), theme, color),
+		theme.fg("dim", marker),
+		renderMarkdownLine(sliceByColumn(tail, visibleWidth(tail) - tailWidth, tailWidth, true), theme, color),
+	].join("");
+}
+
+/** @example collapseWhitespace(" a\n\n b ") // "a b" */
+function collapseWhitespace(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
+}
+
+/** One-line Markdown in `color`, never wider than its source: a fragment whose rendering grows keeps its source. */
+function renderMarkdownLine(source: string, theme: Theme, color: "dim" | "error"): string {
 	const tone = (text: string) => theme.fg(color, text);
-	const markdown = new Markdown(normalized, 0, 0, previewMarkdownTheme(theme, color), { color: tone });
-	const rendered = markdown
-		.render(Math.max(width, visibleWidth(normalized)))
+	const sourceWidth = visibleWidth(source);
+	const rendered = new Markdown(source, 0, 0, previewMarkdownTheme(theme, color), { color: tone })
+		.render(Math.max(1, sourceWidth))
 		.map(trimRenderedLine)
 		.filter((line) => visibleWidth(line) > 0)
 		.join(" ");
-	return description.truncation === "tail"
-		? truncateToWidth(rendered, width, tone("..."))
-		: truncateMiddle(rendered, width, tone(MIDDLE_TRUNCATION_PLACEHOLDER));
+	return visibleWidth(rendered) <= sourceWidth ? rendered : tone(source);
 }
 
 function trimRenderedLine(line: string): string {
 	return line
 		.replace(LEADING_RENDERED_WHITESPACE, "$1")
 		.replace(TRAILING_RENDERED_WHITESPACE, "$1");
-}
-
-/**
- * @example
- * truncateMiddle("abcdefghij", 9) // "abcd…ghij"
- */
-function truncateMiddle(
-	text: string,
-	width: number,
-	placeholder: string = MIDDLE_TRUNCATION_PLACEHOLDER,
-): string {
-	const textWidth = visibleWidth(text);
-	if (textWidth <= width) return text;
-	if (width <= 0) return "";
-	const placeholderWidth = visibleWidth(placeholder);
-	if (width <= placeholderWidth) return sliceByColumn(placeholder, 0, width);
-	const contentWidth = width - placeholderWidth;
-	const headWidth = Math.ceil(contentWidth / 2);
-	const tailWidth = Math.floor(contentWidth / 2);
-	return `${sliceByColumn(text, 0, headWidth)}${placeholder}${sliceByColumn(text, textWidth - tailWidth, tailWidth)}`;
 }
 
 const VIEWER_CHROME_LINES = 6;
