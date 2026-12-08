@@ -26,6 +26,7 @@ const RICH_TOOL_NAMES = new Set([
 	"team_resume",
 	"team_add_teammates",
 	"team_update_teammates",
+	"team_remove_teammates",
 	"team_send_message",
 	"send_main_message",
 	"team_status",
@@ -37,6 +38,11 @@ const RICH_TOOL_NAMES = new Set([
 	"schedule_wake",
 	"list_wakes",
 	"cancel_wakes",
+	"keep_cache_warm",
+	"context_meter",
+	"context_outline",
+	"context_read",
+	"edit_context",
 ]);
 
 /** @example usesRichToolRenderer("team_status") // true */

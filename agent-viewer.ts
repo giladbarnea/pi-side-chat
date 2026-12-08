@@ -125,52 +125,57 @@ function describeAssistantPart(part: AssistantContentPart): ActivityDescription 
 	return { text: describeToolCall(part as ToolCallPart), truncation: "middle" };
 }
 
-export function renderActivity(description: ActivityDescription, width: number, theme: Theme): string {
+/**
+ * One line of activity in `color`. The raw text is cut to the width first and each kept side renders as Markdown on its own
+ * (pi-simple-team#76), so markup whose partner was cut off stays literal. The omission marker is plain dim text.
+ */
+export function renderActivity(
+	description: ActivityDescription,
+	width: number,
+	theme: Theme,
+	color: "dim" | "error" = "dim",
+): string {
 	if (width <= 0) return "";
 	const limit = Math.min(4096, Math.max(128, width * 4));
-	const text = description.text;
-	const bounded = text.length <= limit
-		? text
-		: description.truncation === "tail"
-			? `${text.slice(0, limit - 1)}…`
-			: `${text.slice(0, Math.ceil((limit - 1) / 2))}…${text.slice(-Math.floor((limit - 1) / 2))}`;
-	const normalized = bounded.replace(/\s+/g, " ").trim();
-	const dim = (text: string) => theme.fg("dim", text);
-	const markdown = new Markdown(normalized, 0, 0, dimMarkdownThemeFromTheme(theme), { color: dim });
-	const rendered = markdown
-		.render(Math.max(width, visibleWidth(normalized)))
+	const { text, truncation } = description;
+	const omitted = text.length > limit;
+	const headLength = truncation === "tail" ? limit : Math.ceil(limit / 2);
+	const head = collapseWhitespace(omitted ? text.slice(0, headLength) : text);
+	if (!omitted && visibleWidth(head) <= width) return renderMarkdownLine(head, theme, color);
+	const tail = collapseWhitespace(omitted ? text.slice(Math.ceil(limit / 2) - limit) : text);
+	const marker = truncation === "tail" ? "..." : MIDDLE_TRUNCATION_PLACEHOLDER;
+	const room = width - visibleWidth(marker);
+	if (room <= 0) return theme.fg("dim", sliceByColumn(marker, 0, width));
+	const headWidth = truncation === "tail" ? room : Math.ceil(room / 2);
+	const tailWidth = room - headWidth;
+	return [
+		renderMarkdownLine(sliceByColumn(head, 0, headWidth, true), theme, color),
+		theme.fg("dim", marker),
+		renderMarkdownLine(sliceByColumn(tail, visibleWidth(tail) - tailWidth, tailWidth, true), theme, color),
+	].join("");
+}
+
+/** @example collapseWhitespace(" a\n\n b ") // "a b" */
+function collapseWhitespace(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
+}
+
+/** One-line Markdown in `color`, never wider than its source: a fragment whose rendering grows keeps its source. */
+function renderMarkdownLine(source: string, theme: Theme, color: "dim" | "error"): string {
+	const tone = (text: string) => theme.fg(color, text);
+	const sourceWidth = visibleWidth(source);
+	const rendered = new Markdown(source, 0, 0, previewMarkdownTheme(theme, color), { color: tone })
+		.render(Math.max(1, sourceWidth))
 		.map(trimRenderedLine)
 		.filter((line) => visibleWidth(line) > 0)
 		.join(" ");
-	return description.truncation === "tail"
-		? truncateToWidth(rendered, width, dim("..."))
-		: truncateMiddle(rendered, width, dim(MIDDLE_TRUNCATION_PLACEHOLDER));
+	return visibleWidth(rendered) <= sourceWidth ? rendered : tone(source);
 }
 
 function trimRenderedLine(line: string): string {
 	return line
 		.replace(LEADING_RENDERED_WHITESPACE, "$1")
 		.replace(TRAILING_RENDERED_WHITESPACE, "$1");
-}
-
-/**
- * @example
- * truncateMiddle("abcdefghij", 9) // "abcd…ghij"
- */
-function truncateMiddle(
-	text: string,
-	width: number,
-	placeholder: string = MIDDLE_TRUNCATION_PLACEHOLDER,
-): string {
-	const textWidth = visibleWidth(text);
-	if (textWidth <= width) return text;
-	if (width <= 0) return "";
-	const placeholderWidth = visibleWidth(placeholder);
-	if (width <= placeholderWidth) return sliceByColumn(placeholder, 0, width);
-	const contentWidth = width - placeholderWidth;
-	const headWidth = Math.ceil(contentWidth / 2);
-	const tailWidth = Math.floor(contentWidth / 2);
-	return `${sliceByColumn(text, 0, headWidth)}${placeholder}${sliceByColumn(text, textWidth - tailWidth, tailWidth)}`;
 }
 
 const VIEWER_CHROME_LINES = 6;
@@ -213,7 +218,7 @@ class RichToolRow {
 		private readonly allowPlainFallback: boolean,
 	) {
 		this.refreshReminderState = call.name === "schedule_wake" || call.name === "schedule_reminder";
-		// Pi 1.5 and 1.6 only use this TUI dependency to request a repaint. Invalidate our
+		// Pi 1.7 and 1.8 only use this TUI dependency to request a repaint. Invalidate our
 		// own row and transcript caches too; otherwise timer and preview updates stay stale.
 		const ui = {
 			requestRender: () => {
@@ -880,17 +885,17 @@ export class AgentViewer implements Component {
 
 	private createRichToolRow(call: ToolCallPart, session: AgentSession): RichToolRow | undefined {
 		const definition = session.getToolDefinition(call.name);
-		const teamOrReminder = call.name !== "bash" && call.name !== "codemode";
+		const allowPlainFallback = call.name !== "bash" && call.name !== "codemode";
 		let renderers: ToolRenderers | undefined;
 		try {
 			renderers = session.extensionRunner.resolveToolRenderers(call.name, () => definition);
 		} catch (error) {
-			if (!teamOrReminder) throw error;
+			if (!allowPlainFallback) throw error;
 			return undefined;
 		}
 		if (!renderers) return undefined;
 		// Bash and Code Mode keep Side's historical view unless a resolver overrides Pi's renderer.
-		if (renderers === definition && !teamOrReminder) return undefined;
+		if (renderers === definition && !allowPlainFallback) return undefined;
 		if (!renderers.renderCall && !renderers.renderResult) return undefined;
 		return new RichToolRow(
 			call,
@@ -898,7 +903,7 @@ export class AgentViewer implements Component {
 			session.sessionManager.getCwd(),
 			this.toolsExpanded,
 			() => this.requestToolRedraw(),
-			teamOrReminder,
+			allowPlainFallback,
 		);
 	}
 }
@@ -962,19 +967,19 @@ function agentFailed(agent: ViewableAgent): boolean {
 	return agent.error !== undefined || (!isRunningAgent(agent) && !agent.ok);
 }
 
-function dimMarkdownThemeFromTheme(theme: Theme): MarkdownTheme {
-	const dim = (text: string) => theme.fg("dim", text);
+function previewMarkdownTheme(theme: Theme, color: "dim" | "error"): MarkdownTheme {
+	const tone = (text: string) => theme.fg(color, text);
 	return {
-		heading: (text) => theme.bold(dim(text)),
-		link: (text) => theme.underline(dim(text)),
-		linkUrl: dim,
+		heading: (text) => theme.bold(tone(text)),
+		link: (text) => theme.underline(tone(text)),
+		linkUrl: tone,
 		code: (text) => theme.fg("mdCode", text),
-		codeBlock: dim,
-		codeBlockBorder: dim,
-		quote: dim,
-		quoteBorder: dim,
-		hr: dim,
-		listBullet: dim,
+		codeBlock: tone,
+		codeBlockBorder: tone,
+		quote: tone,
+		quoteBorder: tone,
+		hr: tone,
+		listBullet: tone,
 		bold: (text) => theme.bold(text),
 		italic: (text) => theme.italic(text),
 		underline: (text) => theme.underline(text),

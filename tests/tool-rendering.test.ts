@@ -769,9 +769,9 @@ describe("overlay tool rendering — failures read as failures", () => {
 	});
 
 	test.each([
-		["Pi 1.5.0 and earlier", "Command timed out after 3 seconds", "✗ timeout 3s"],
+		["no background writer", "Command timed out after 3 seconds", "✗ timeout 3s"],
 		[
-			"Pi 1.5.1 and later, background writer",
+			"background writer",
 			"Command timed out after 1 seconds. The shell exited with code 0 after 0 seconds, but background processes it started kept writing output until the timeout.",
 			"✗ timeout 1s",
 		],
@@ -821,6 +821,69 @@ describe("overlay tool rendering — failures read as failures", () => {
 	});
 });
 
+describe("activity line renders Markdown after cutting (pi-simple-team#76)", () => {
+	// Zero-width, like real ANSI bold, so a styled fragment keeps its width.
+	const bold = (text: string) => `\x1b[1m${text}\x1b[22m`;
+	function boldTheme(): Theme {
+		const theme = identityTheme();
+		theme.bold = bold;
+		return theme;
+	}
+	const filler = "x ".repeat(25);
+	const activity = (text: string, truncation: "tail" | "middle", width = 40) => renderActivity({ text, truncation }, width, boldTheme());
+
+	test.each([
+		["Foo **bar ... baz", `Foo **bar ${filler}end** ${filler}baz`],
+		["Foo **bar baz ... qux**", `Foo **bar baz ${filler}qux**`],
+	])("a ** whose partner is cut off stays literal: %s", (_example, text) => {
+		const line = activity(text, "middle");
+		expect(line).not.toContain("\x1b[1m");
+		expect(line).toStartWith("Foo **bar");
+		expect(line).toContain("…");
+	});
+
+	test("a complete bold span on either side still renders: Foo **bar baz** ... qux", () => {
+		expect(activity(`Foo **bar baz** ${filler}qux`, "middle")).toStartWith(`Foo ${bold("bar baz")}`);
+		expect(activity(`Foo ${filler}**bar** qux`, "middle")).toEndWith(`${bold("bar")} qux`);
+	});
+
+	test("tail truncation cuts before rendering too", () => {
+		const line = activity(`Foo **bar ${filler}baz**`, "tail");
+		expect(line).not.toContain("\x1b[1m");
+		expect(line).toStartWith("Foo **bar");
+		expect(line).toEndWith("...");
+	});
+
+	test("a line that fits renders whole, as before", () => {
+		expect(activity("Foo **bar** baz", "middle")).toBe(`Foo ${bold("bar")} baz`);
+		expect(activity("Foo **bar**\n\nbaz", "tail")).toBe(`Foo ${bold("bar")} baz`);
+	});
+
+	test("a failed row's color reaches both sides of the cut; the marker stays dim", () => {
+		const theme = boldTheme();
+		theme.fg = (color: string, text: string) => `<${color}>${text}</${color}>`;
+		const error = `Error: 503 **Service ${filler}Unavailable** retry later`;
+		const middle = renderActivity({ text: error, truncation: "middle" }, 40, theme, "error");
+		expect(middle).toMatch(/^<error>Error: 503 \*\*Service[^<]*<\/error><dim>…<\/dim><error>[^<]*retry later<\/error>$/);
+		const tail = renderActivity({ text: error, truncation: "tail" }, 40, theme, "error");
+		expect(tail).toMatch(/^<error>Error: 503 \*\*Service[^<]*<\/error><dim>\.\.\.<\/dim>$/);
+		expect(renderActivity({ text: "Error: 503", truncation: "tail" }, 40, theme, "error")).toBe("<error>Error: 503</error>");
+	});
+
+	test("every width yields one line that fits", () => {
+		const texts = [`Foo **bar baz** ${filler}qux`, `日本語 ${"全角 ".repeat(30)} 🚀 end`, `- item\n# heading ${filler}`];
+		for (const text of texts) {
+			for (const truncation of ["tail", "middle"] as const) {
+				for (const width of [1, 2, 3, 4, 5, 9, 40, 80]) {
+					const line = activity(text, truncation, width);
+					expect(line, `${truncation} ${width} ${text}`).not.toContain("\n");
+					expect(visibleWidth(line), `${truncation} ${width} ${text}`).toBeLessThanOrEqual(width);
+				}
+			}
+		}
+	});
+});
+
 describe("overlay tool rendering — bounded and stable", () => {
 	test("activity formatting receives bounded text and preserves the requested ends", () => {
 		const formatted: string[] = [];
@@ -838,6 +901,18 @@ describe("overlay tool rendering — bounded and stable", () => {
 		expect(middle).toContain("…");
 		expect(middle.length).toBeLessThanOrEqual(80);
 		expect(Math.max(...formatted.map((part) => part.length))).toBeLessThanOrEqual(4096);
+	});
+
+	test("redraw cost: Markdown formats only the text the line shows", () => {
+		const formatted: string[] = [];
+		const theme = identityTheme();
+		theme.fg = (_color, text) => { formatted.push(text); return text; };
+		const text = `HEAD ${"x ".repeat(25_000)} TAIL`;
+		for (const truncation of ["tail", "middle"] as const) {
+			formatted.length = 0;
+			renderActivity({ text, truncation }, 80, theme);
+			expect(Math.max(...formatted.map((part) => visibleWidth(part))), truncation).toBeLessThanOrEqual(80);
+		}
 	});
 
 	test("a huge result does not become a huge transcript", () => {
@@ -1050,6 +1125,61 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 				expect(rendered).toContain(`${name} header`);
 				expect(rendered).toContain(`${name} body`);
 				expect(rendered).not.toContain("Stored receipt");
+			} finally {
+				session.dispose();
+			}
+		});
+	});
+
+	const CONTEXT_AND_CACHE_TOOLS = [
+		"team_remove_teammates",
+		"keep_cache_warm",
+		"context_meter",
+		"context_outline",
+		"context_read",
+		"edit_context",
+	];
+
+	test.each(CONTEXT_AND_CACHE_TOOLS)("%s draws the child’s call and result with the child’s renderer, not the parent’s", async (name) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const fixture = (owner: string) => registerRenderingFixture(name, {
+				renderCall: (args: { subject?: string }) => new Text(`${owner} renderer call: ${args.subject}`, 0, 0),
+				renderResult: (result) => new Text(`${owner} renderer result: ${result.content[0]?.type === "text" ? result.content[0].text : ""}`, 0, 0),
+			});
+			const transcript = (owner: string) => [
+				assistantCalls({ id: "same-call", name, arguments: { subject: `${owner}_ONLY_SUBJECT` } }),
+				toolResult({ toolCallId: "same-call", toolName: name, text: `${owner}_ONLY_RESULT` }),
+			];
+			const parent = await childSessionWithRenderer(cwd, undefined, fixture("PARENT"));
+			const child = await childSessionWithRenderer(cwd, undefined, fixture("CHILD"));
+			try {
+				expect(buildHarness(transcript("PARENT"), { session: parent }).text()).toContain("PARENT renderer result: PARENT_ONLY_RESULT");
+				const rendered = buildHarness(transcript("CHILD"), { session: child }).text();
+				expect(rendered).toContain("CHILD renderer call: CHILD_ONLY_SUBJECT");
+				expect(rendered).toContain("CHILD renderer result: CHILD_ONLY_RESULT");
+				expect(rendered).not.toContain("PARENT");
+			} finally {
+				child.dispose();
+				parent.dispose();
+			}
+		});
+	});
+
+	test.each(CONTEXT_AND_CACHE_TOOLS)("a %s renderer that throws while painting falls back to the overlay’s own row", async (name) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const session = await childSessionWithRenderer(cwd, undefined, registerRenderingFixture(name, {
+				renderCall: () => new Text(`${name} header`, 0, 0),
+				renderResult: () => ({ invalidate() {}, render: () => { throw new Error("paint failure"); } }),
+			}));
+			try {
+				const transcript = [
+					assistantCalls({ id: "fixture", name, arguments: { minutes: 20 } }),
+					toolResult({ toolCallId: "fixture", toolName: name, text: "Stored receipt" }),
+				];
+				const preview = buildHarness(transcript).rawRows();
+				const harness = buildHarness(transcript, { session });
+				expect(harness.rawRows()).toEqual(preview);
+				expect(harness.text()).toContain("Stored receipt");
 			} finally {
 				session.dispose();
 			}
