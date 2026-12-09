@@ -305,6 +305,44 @@ describe("completed agent transcript cards stay hidden", () => {
 	});
 });
 
+describe("command error row", () => {
+	type Renderer = (message: AgentResultMessage, options: { expanded: boolean }, theme: Theme) => { render(width: number): string[] };
+	const taggingTheme = { fg: (color: string, text: string) => `[${color}]${text}[/${color}]`, bold: (text: string) => `*${text}*` } as Theme;
+	function renderCommandError(error: string, expanded: boolean): string[] {
+		let renderMessage: Renderer | undefined;
+		registerUserAgentRenderer({
+			registerMessageRenderer: (customType: string, renderer: Renderer) => {
+				if (customType === MESSAGE_TYPE) renderMessage = renderer;
+			},
+			registerEntryRenderer: () => undefined,
+		} as unknown as ExtensionAPI);
+		const errors: AgentResultMessage[] = [];
+		reportCommandError({ sendMessage: (message: AgentResultMessage) => errors.push(message) } as unknown as ExtensionAPI, "side", "-h fix it", { hasUI: false } as never, error);
+		return renderMessage!(errors[0]!, { expanded }, taggingTheme).render(200).map((line) => line.trimEnd());
+	}
+	const header = " [error]● [/error][text]*/side*[/text][dim] · [/dim]";
+
+	test("collapsed, a red bullet and the header lead the error's first line, and the rest stays hidden", () => {
+		expect(renderCommandError("herdr pane split failed\nstderr: no such pane\nexit 2", false)).toEqual([
+			`${header}[error]herdr pane split failed[/error]`,
+		]);
+	});
+
+	test("expanded, every further error line shows in red under the header text", () => {
+		expect(renderCommandError("herdr pane split failed\nstderr: no such pane\nexit 2", true)).toEqual([
+			`${header}[error]herdr pane split failed[/error]`,
+			"   [error]stderr: no such pane[/error]",
+			"   [error]exit 2[/error]",
+		]);
+	});
+
+	test("a one-line error draws once, the same collapsed and expanded", () => {
+		const row = [`${header}[error]No model matches "opsu"[/error]`];
+		expect(renderCommandError('No model matches "opsu"', false)).toEqual(row);
+		expect(renderCommandError('No model matches "opsu"', true)).toEqual(row);
+	});
+});
+
 describe("rebased session entry", () => {
 	test("names the child session whose conversation was fast-forwarded into this one", () => {
 		initTheme(undefined, false);
@@ -495,7 +533,7 @@ describe("sessions written before the side chat rename still render", () => {
 			"pi-user-agents-rebased",
 		]);
 		expect(render(messageRenderers.get("pi-user-agents"), { details: { command: "agent", error: "Usage: missing model" } })).toBe(
-			"/agent: Usage: missing model",
+			"● /agent · Usage: missing model",
 		);
 		expect(render(entryRenderers.get("pi-user-agents-detached"), { data: { sessionId: "0199-abcd" } })).toBe("Detached session 0199-abcd");
 		expect(render(entryRenderers.get("pi-user-agents-attached"), { data: { sessionId: "0199-abcd" } })).toBe("Attached session 0199-abcd");
