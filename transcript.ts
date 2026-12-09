@@ -21,6 +21,8 @@ import {
 	MESSAGE_TYPE,
 	REBASED_ENTRY_TYPE,
 } from "./shared.js";
+import { GLYPHS } from "./tool-render/constants.js";
+import { toolLabel } from "./tool-render/theme.js";
 
 export function reportCommandError(
 	pi: ExtensionAPI,
@@ -189,11 +191,14 @@ export function formatStartNotification(agent: RunningAgent): string {
 
 export function registerUserAgentRenderer(pi: ExtensionAPI): void {
 	const hiddenResult: Component = { render: () => [], invalidate: () => undefined };
-	pi.registerMessageRenderer<AgentCommandDetails>(MESSAGE_TYPE, (message, _state, theme) => {
+	pi.registerMessageRenderer<AgentCommandDetails>(MESSAGE_TYPE, (message, state, theme) => {
 		const details = message.details;
 		if (!details || details.agentId || details.inheritedContext !== undefined || details.ok)
 			return hiddenResult;
-		return new Text(theme.fg("error", `/${details.command}: ${details.error}`), 1, 0);
+		const [firstLine, ...rest] = details.error!.split(/\r?\n/);
+		const header = `${theme.fg("error", GLYPHS.bullet)}${toolLabel(theme, `/${details.command}`)}${theme.fg("dim", GLYPHS.dot)}${theme.fg("error", firstLine!)}`;
+		const shown = state.expanded ? rest.map((line) => `  ${theme.fg("error", line)}`) : [];
+		return new Text([header, ...shown].join("\n"), 1, 0);
 	});
 	pi.registerEntryRenderer<AgentEntryData>(MESSAGE_TYPE, () => hiddenResult);
 	// Pi's chat container does not pad renderer components; its own chat lines self-pad with paddingX 1.
