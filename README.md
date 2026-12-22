@@ -7,7 +7,7 @@
 [![Pi extension](https://shieldcn.dev/badge/pi-extension.svg?variant=secondary)](https://github.com/earendil-works/pi)
 [![npm version](https://shieldcn.dev/npm/%40giladbarnea%2Fside.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/side)
 [![CI tests](https://shieldcn.dev/github/ci/giladbarnea/pi-side-chat.svg?workflow=test.yml&branch=main&variant=secondary)](https://github.com/giladbarnea/pi-side-chat/actions/workflows/test.yml)
-[![Pi 1.7 and 1.8](https://shieldcn.dev/badge/Pi-1.7_%7C_1.8.svg?variant=secondary)](https://github.com/earendil-works/pi)
+[![Pi 1.10 and 1.11](https://shieldcn.dev/badge/Pi-1.10_%7C_1.11.svg?variant=secondary)](https://github.com/earendil-works/pi)
 [![TypeScript](https://shieldcn.dev/badge/typescript.svg?logo=typescript&variant=secondary)](https://www.typescriptlang.org/)
 [![tested with Bun](https://shieldcn.dev/badge/tested_with-Bun.svg?variant=secondary)](https://bun.sh/)
 [![MIT license](https://shieldcn.dev/github/license/giladbarnea/pi-side-chat.svg?variant=secondary)](https://github.com/giladbarnea/pi-side-chat/blob/main/LICENSE)
@@ -24,7 +24,7 @@ Pi extensions give your agent subagents. Side gives **you** your own: side chats
 pi install npm:@giladbarnea/side
 ```
 
-Pi 1.7 & 1.8 · zero config. Coming from `pi-user-agents`? Remove it first: both load their own widget.
+Pi 1.10 & 1.11 · zero config. Coming from `pi-user-agents`? Remove it first: both load their own widget.
 
 ---
 
