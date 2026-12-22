@@ -22,6 +22,7 @@ import {
 	type ValueCursorExpectation,
 } from "./command-line.js";
 import { decorateColoringEditor } from "./editor-coloring.js";
+import { describeMissingEditorMembers, findMissingEditorMembers } from "./editor-support.js";
 import { createAgentValueValidator } from "./runner.js";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
@@ -30,11 +31,11 @@ type CompletionTool = { name: string; description: string };
 type CompletionResourceCommand = ReturnType<ExtensionAPI["getCommands"]>[number];
 type ModelScopeSource = Pick<ExtensionContext["modelRegistry"], "getAvailable">;
 type AutocompleteRuntimeEditor = EditorComponent & {
-	cancelAutocomplete?: () => void;
-	forceFileAutocomplete?: (explicitTab?: boolean) => void;
-	getCursor?: () => { line: number; col: number };
-	isShowingAutocomplete?: () => boolean;
-	tryTriggerAutocomplete?: (explicitTab?: boolean) => void;
+	cancelAutocomplete: () => void;
+	forceFileAutocomplete: (explicitTab?: boolean) => void;
+	getCursor: () => { line: number; col: number };
+	isShowingAutocomplete: () => boolean;
+	tryTriggerAutocomplete: (explicitTab?: boolean) => void;
 };
 
 const DECORATED_EDITOR = Symbol.for("pi-side-chat:autocomplete-editor");
@@ -233,8 +234,29 @@ export function createAgentAutocompleteProvider(
 	};
 }
 
+/** Kept per module load: Pi builds several editors at each start, and /new registers this extension again. */
+let missingMembersNoticeShown = false;
+
 export function registerAgentAutocomplete(pi: ExtensionAPI): void {
 	let autocompleteEditorFactory: EditorFactory | undefined;
+	let missingMembers: string[] = [];
+	let startHandlersFinished = false;
+	let pendingNotice: ReturnType<typeof setTimeout> | undefined;
+
+	/**
+	 * Show the notice below the messages of a resumed session, which Pi draws only after its start handlers.
+	 * Pi rebuilds the completion chain right after those handlers, and from there to the messages it waits for no
+	 * timer or I/O. So a timer set in that rebuild runs after the messages. One set earlier could run before them,
+	 * while another extension keeps Pi waiting.
+	 */
+	function queueMissingMembersNotice(ctx: ExtensionContext): void {
+		if (!startHandlersFinished || missingMembersNoticeShown) return;
+		clearTimeout(pendingNotice);
+		pendingNotice = setTimeout(() => {
+			missingMembersNoticeShown = true;
+			ctx.ui.notify(describeMissingEditorMembers(missingMembers), "warning");
+		}, 0);
+	}
 
 	function installEditorBridge(ctx: ExtensionContext): void {
 		if (ctx.mode !== "tui") return;
@@ -249,6 +271,8 @@ export function registerAgentAutocomplete(pi: ExtensionAPI): void {
 			const editor =
 				previousEditorFactory?.(tui, theme, keybindings) ??
 				new CustomEditor(tui, theme, keybindings);
+			missingMembers = findMissingEditorMembers(editor);
+			if (missingMembers.length > 0) return editor;
 			const autocompleteEditor = decorateAutocompleteEditor(
 				editor,
 				(data) =>
@@ -269,6 +293,10 @@ export function registerAgentAutocomplete(pi: ExtensionAPI): void {
 		);
 		ctx.ui.addAutocompleteProvider((current) => {
 			installEditorBridge(ctx);
+			if (missingMembers.length > 0) {
+				queueMissingMembersNotice(ctx);
+				return current;
+			}
 			return createAgentAutocompleteProvider(
 				current,
 				() => ctx.modelRegistry.getAll(),
@@ -279,6 +307,11 @@ export function registerAgentAutocomplete(pi: ExtensionAPI): void {
 		});
 		installEditorBridge(ctx);
 	});
+	// Pi emits this once every session_start handler has finished.
+	pi.on("resources_discover", () => {
+		startHandlersFinished = true;
+	});
+	pi.on("session_shutdown", () => clearTimeout(pendingNotice));
 }
 
 /**
@@ -537,34 +570,28 @@ function decorateAutocompleteEditor<T extends EditorComponent>(
 	editor: T,
 	isCompletionAcceptance: (data: string) => boolean,
 ): T {
-	const runtimeEditor = editor as DecoratedEditor;
+	const runtimeEditor = editor as T & DecoratedEditor;
 	if (runtimeEditor[DECORATED_EDITOR]) return editor;
-	const cancelAutocomplete = runtimeEditor.cancelAutocomplete;
-	if (typeof cancelAutocomplete !== "function")
-		throw new Error("pi-side-chat autocomplete requires editor.cancelAutocomplete()");
 	const handleInput = editor.handleInput.bind(editor);
 	editor.handleInput = (data) => {
-		const getCursor = runtimeEditor.getCursor;
-		if (typeof getCursor !== "function")
-			throw new Error("pi-side-chat autocomplete requires editor.getCursor()");
-		const beforeCursor = getCursor.call(editor);
+		const beforeCursor = runtimeEditor.getCursor();
 		const beforeText = editor.getText();
 		const beforeExpectation =
 			beforeCursor.line === 0
 				? analyzeAgentEditorInput(beforeText, beforeCursor.col)
 				: undefined;
-		const wasShowingAutocomplete = runtimeEditor.isShowingAutocomplete?.call(editor) ?? false;
+		const wasShowingAutocomplete = runtimeEditor.isShowingAutocomplete();
 		const printableCharacter =
 			decodeKittyPrintable(data) ??
 			(data.length === 1 && data.charCodeAt(0) >= 32 ? data : undefined);
 		handleInput(data);
 
-		const cursor = getCursor.call(editor);
+		const cursor = runtimeEditor.getCursor();
 		const expectation =
 			cursor.line === 0 ? analyzeAgentEditorInput(editor.getText(), cursor.col) : undefined;
 		// Pi's word and line jumps do not refresh an open menu. Dismiss it before the next key.
 		if (wasShowingAutocomplete && beforeExpectation && !expectation && editor.getText() === beforeText)
-			cancelAutocomplete.call(editor);
+			runtimeEditor.cancelAutocomplete();
 		if (cursor.line !== 0) return;
 		const typedOptionDash = printableCharacter === "-" && expectation?.kind === "option";
 		const completionAcceptance = isCompletionAcceptance(data);
@@ -618,21 +645,18 @@ function decorateAutocompleteEditor<T extends EditorComponent>(
 			return;
 
 		if (typedEagerValueBoundary || typedToolComma) {
-			triggerValueAutocomplete(editor, runtimeEditor, expectation);
+			triggerValueAutocomplete(runtimeEditor, expectation);
 			return;
 		}
 		if (acceptedPathDirectory) {
-			triggerValueAutocomplete(editor, runtimeEditor, expectation);
+			triggerValueAutocomplete(runtimeEditor, expectation);
 			return;
 		}
 		if (acceptedChainedOption) {
-			triggerValueAutocomplete(editor, runtimeEditor, expectation);
+			triggerValueAutocomplete(runtimeEditor, expectation);
 			return;
 		}
-		const triggerAutocomplete = runtimeEditor.tryTriggerAutocomplete;
-		if (typeof triggerAutocomplete !== "function")
-			throw new Error("pi-side-chat autocomplete requires editor.tryTriggerAutocomplete()");
-		triggerAutocomplete.call(editor, false);
+		runtimeEditor.tryTriggerAutocomplete(false);
 	};
 	runtimeEditor[DECORATED_EDITOR] = true;
 	return editor;
@@ -645,37 +669,30 @@ function observeChainedOptionEdit(
 ): void {
 	const deadline = Date.now() + 500;
 	const observe = (): void => {
-		const cursor = runtimeEditor.getCursor?.call(editor);
+		const cursor = runtimeEditor.getCursor();
 		const expectation =
-			cursor?.line === 0 ? analyzeAgentEditorInput(editor.getText(), cursor.col) : undefined;
+			cursor.line === 0 ? analyzeAgentEditorInput(editor.getText(), cursor.col) : undefined;
 		if (
 			expectation?.kind === "value" &&
 			expectation.option.semanticId === semanticId &&
 			expectation.option.completionDomain !== undefined
 		) {
-			triggerValueAutocomplete(editor, runtimeEditor, expectation);
+			triggerValueAutocomplete(runtimeEditor, expectation);
 			return;
 		}
-		if (runtimeEditor.isShowingAutocomplete?.call(editor) || Date.now() >= deadline) return;
+		if (runtimeEditor.isShowingAutocomplete() || Date.now() >= deadline) return;
 		setTimeout(observe, 5);
 	};
 	setTimeout(observe, 0);
 }
 
 function triggerValueAutocomplete(
-	editor: EditorComponent,
 	runtimeEditor: AutocompleteRuntimeEditor,
 	expectation: ValueCursorExpectation,
 ): void {
 	if (expectation.option.completionDomain === "path") {
-		const forceFileAutocomplete = runtimeEditor.forceFileAutocomplete;
-		if (typeof forceFileAutocomplete !== "function")
-			throw new Error("pi-side-chat autocomplete requires editor.forceFileAutocomplete()");
-		forceFileAutocomplete.call(editor, false);
+		runtimeEditor.forceFileAutocomplete(false);
 		return;
 	}
-	const triggerAutocomplete = runtimeEditor.tryTriggerAutocomplete;
-	if (typeof triggerAutocomplete !== "function")
-		throw new Error("pi-side-chat autocomplete requires editor.tryTriggerAutocomplete()");
-	triggerAutocomplete.call(editor, false);
+	runtimeEditor.tryTriggerAutocomplete(false);
 }

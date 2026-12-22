@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-15T18-43
+last_updated: 2026-12-22T17-10
 ---
 
 # Internals
@@ -118,6 +118,10 @@ User-defined model aliases (`name` in `models.json` `modelOverrides`) take prece
 Exact names should be unique: duplicate aliases silently select the first model, and an exact alias match currently ignores `--provider`, even if it names another provider.
 
 ## Editor: coloring and completion details
+
+### When Pi's editor lacks a member
+
+Coloring and completion call editor members that are mostly private, so a Pi update can remove one. `editor-support.ts` lists them all, and every editor is checked against that list before it is patched. If one is missing, Side leaves the editor and Pi's completion provider untouched and shows one warning, once per load of Side. The warning waits until Pi has drawn a resumed session's messages, so it lands below them; `queueMissingMembersNotice` explains the timing. `/side` itself does not depend on the editor. A new use of an editor member belongs in that list.
 
 ### Semantic command coloring
 
