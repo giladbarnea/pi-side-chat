@@ -44,7 +44,7 @@ A side chat forks off with the current conversation as its memory and gets to wo
 
 - **Dispatch:** `/side <task>` starts a side chat in the background, knowing everything the main agent knows. `-i` starts it with a blank slate. Start as many as you like.
 - **Watch:** each side chat gets a row under the editor: status, task, model, turns, tool uses, time, and a one-cell context meter. `←` or `↓` focuses it; `Enter` opens the live conversation.
-- **Steer:** `Enter` in the overlay sends a message mid-turn, or starts another turn once it's idle. `Ctrl+x` interrupts only the current turn.
+- **Steer:** `Enter` in the overlay sends a message mid-turn, or starts another turn once it's idle or its request failed. `Ctrl+x` interrupts only the current turn.
 - **Detach:** `d` twice stops it and keeps its session. Resume it later with `/resume`, or bring it back as a side chat with `/side-attach <id>`.
 
 [![The side chats widget under the editor](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/below-editor-widget-2.png)](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/below-editor-widget-2.png)
@@ -99,7 +99,7 @@ Each side chat takes the `pi` CLI's own flags. Options come first; everything af
 |---|---|---|
 | Editor | `←` / `↓` | Focus the widget |
 | Widget | `↑` `↓` · `Enter` | Select · open the overlay |
-| Overlay | `Enter` | Steer, or start another turn when idle |
+| Overlay | `Enter` | Steer, or start another turn when idle or failed |
 | Overlay | `Ctrl+o` | Expand or collapse tool rows (Pi's expand key) |
 | Widget, overlay | `Ctrl+x` | Interrupt the current turn |
 | Widget, overlay | `s` · `r` | Squash · rebase into the main context |

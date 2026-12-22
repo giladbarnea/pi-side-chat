@@ -176,6 +176,8 @@ export type RunningAgent = {
 	session?: AgentSession;
 	/** Latest completed turn's result message, deliverable to the main agent via the overlay's squash action. */
 	pendingSquashMessage?: AgentResultMessage;
+	/** An instruction Pi rejected before recording it; it goes again ahead of the next one. */
+	unsentInstruction?: string;
 	/** Starts another turn on an idle agent; assigned while the lifecycle loop awaits the next instruction. */
 	resume?: (instruction: string) => void;
 	/** Ends an idle agent's lifecycle without another turn; assigned alongside resume. */

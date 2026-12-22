@@ -24,6 +24,10 @@ Default completion writes no entry or message to the parent session. The widget 
 
 Immediate `-s` delivery and late `s` squash delivery share one canonical message builder and use `display: false`. Both paths preserve the selected conversation and `{ triggerTurn: true }` delivery. `transcript.ts` renders old completion entries and messages as zero lines, preventing Pi's fallback renderer from showing them. Command errors and detach, attach, and rebase breadcrumbs remain visible.
 
+## Failed turns
+
+A turn that ends in an error, such as a lost connection after Pi's own retries, parks the agent like a finished turn: its child session is intact, so the next message continues the same conversation. The agent is `idle` with `error` set; its row and overlay read as failed until the next message clears the error. With `-s`, the error goes to the main agent at once, and the result of the continued chat follows when it succeeds. Pi can also reject a prompt before recording it, for example without a login. `promptChild` keeps that instruction and sends it ahead of the next message, so the chat still gets its task and the squashed record stays true. Only a failure outside a turn, such as one while creating the child session, ends the agent, because no usable session is left.
+
 ## Squashed message format
 
 The squashed text starts with this sentence:

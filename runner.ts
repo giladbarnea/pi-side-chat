@@ -666,7 +666,10 @@ async function runAgentLifecycle(
 	}
 }
 
-/** Record a failed lifecycle in the widget and deliver it only when squash was requested. */
+/**
+ * Record a failure that ended the child session's lifecycle in the widget, and deliver it only
+ * when squash was requested. A failed turn does not end it: see parkFailedTurn.
+ */
 export function reportAgentFailure(
 	pi: ExtensionAPI,
 	isShuttingDown: () => boolean,
@@ -678,23 +681,48 @@ export function reportAgentFailure(
 		logSteering(runningAgent.id, "agent-aborted");
 		return;
 	}
+	const resultMessage = recordFailure(runningAgent, error);
+	if (runningAgent.notifyMainAgent && isShuttingDown()) {
+		runningAgent.mainContextState = "separate";
+		return;
+	}
+	widget.addCompleted(runningAgent, resultMessage, { squashable: !runningAgent.notifyMainAgent });
+	if (postUserAgentResult(pi, isShuttingDown, runningAgent.notifyMainAgent, resultMessage))
+		runningAgent.status = "posted";
+}
+
+function recordFailure(runningAgent: RunningAgent, error: unknown): AgentResultMessage {
 	const message = errorMessage(error);
 	logSteering(runningAgent.id, "agent-error", { error: message });
 	runningAgent.status = "error";
 	runningAgent.completedAt = Date.now();
 	runningAgent.error = message;
-	if (runningAgent.notifyMainAgent && isShuttingDown()) {
-		runningAgent.mainContextState = "separate";
-		return;
+	return buildAgentResultMessage(runningAgent, { ok: false, error: message }, { display: false });
+}
+
+/**
+ * Record a failed turn and park its agent, which stays steerable because its session is intact.
+ * Resolves like waitForInstruction. A squash agent delivers the error now, and its next result later.
+ */
+async function parkFailedTurn(
+	pi: ExtensionAPI,
+	isShuttingDown: () => boolean,
+	runningAgent: RunningAgent,
+	widget: UserAgentWidget,
+	error: unknown,
+): Promise<string | undefined> {
+	if (runningAgent.aborted) {
+		logSteering(runningAgent.id, "agent-aborted");
+		return undefined;
 	}
-	const resultMessage = buildAgentResultMessage(
-		runningAgent,
-		{ ok: false, error: message },
-		{ display: false },
-	);
-	widget.addCompleted(runningAgent, resultMessage, { squashable: !runningAgent.notifyMainAgent });
-	if (postUserAgentResult(pi, isShuttingDown, runningAgent.notifyMainAgent, resultMessage))
-		runningAgent.status = "posted";
+	const resultMessage = recordFailure(runningAgent, error);
+	if (isShuttingDown()) return undefined;
+	runningAgent.interruptRequested = false;
+	runningAgent.pendingSquashMessage = runningAgent.notifyMainAgent ? undefined : resultMessage;
+	runningAgent.status = "idle";
+	postUserAgentResult(pi, isShuttingDown, runningAgent.notifyMainAgent, resultMessage);
+	widget.update();
+	return waitForInstruction(runningAgent, widget);
 }
 
 /** Every background dispatch prefixes its task with this; attach recognizes it as the child's dispatch boundary. */
@@ -758,6 +786,25 @@ export async function runChildTurns(
 	runningAgent: RunningAgent,
 	widget: UserAgentWidget,
 ): Promise<void> {
+	let instruction: string | undefined = initialInstruction;
+	while (instruction !== undefined) {
+		try {
+			return await runTurnsUntilFailure(pi, isShuttingDown, instruction, session, runningAgent, widget);
+		} catch (error) {
+			instruction = await parkFailedTurn(pi, isShuttingDown, runningAgent, widget, error);
+		}
+	}
+}
+
+/** The turns of runChildTurns up to the first failed one, whose error it throws. */
+async function runTurnsUntilFailure(
+	pi: ExtensionAPI,
+	isShuttingDown: () => boolean,
+	initialInstruction: string,
+	session: AgentSession,
+	runningAgent: RunningAgent,
+	widget: UserAgentWidget,
+): Promise<void> {
 	let instruction = initialInstruction;
 	while (true) {
 		if (runningAgent.aborted) return;
@@ -768,7 +815,7 @@ export async function runChildTurns(
 				streaming: session.isStreaming,
 				instructionLength: instruction.length,
 			});
-			await session.prompt(instruction);
+			await promptChild(session, runningAgent, instruction);
 		}
 		if (runningAgent.aborted) return;
 		if (runningAgent.interruptRequested || runningAgent.runAborted) {
@@ -833,6 +880,26 @@ export async function runChildTurns(
 		if (next === undefined) return;
 		instruction = next;
 	}
+}
+
+/**
+ * Send one instruction. Pi can reject a prompt before recording it, for example without a login;
+ * that instruction then goes again ahead of the next one, or the chat would never learn its task.
+ */
+async function promptChild(
+	session: AgentSession,
+	runningAgent: RunningAgent,
+	instruction: string,
+): Promise<void> {
+	const unsent = runningAgent.unsentInstruction;
+	// Queued first, so it follows the unsent instruction into the same request.
+	if (unsent !== undefined) await session.steer(instruction);
+	runningAgent.unsentInstruction = unsent ?? instruction;
+	const markSent = () => {
+		runningAgent.unsentInstruction = undefined;
+	};
+	await session.prompt(runningAgent.unsentInstruction, { preflightResult: markSent });
+	markSent();
 }
 
 function interruptedTurnResponse(session: AgentSession, turnMessageStart: number, reason: string): string {
@@ -940,6 +1007,7 @@ export function waitForInstruction(
 			agent.status = "running";
 			agent.turnStartedAt = Date.now();
 			agent.completedAt = undefined;
+			agent.error = undefined;
 			settle(instruction);
 			widget.update();
 		};

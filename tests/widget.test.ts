@@ -851,6 +851,40 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 		);
 	});
 
+	test.each(["s", "h"])("a failed chat waiting for a message reads as failed, before and after %s ends it", async (key) => {
+		const copied: Array<string | undefined> = [];
+		const clipboard = spyOn(childProcess, "execFile").mockImplementation(
+			(() => ({ stdin: { end: (text?: string) => { copied.push(text); } } })) as unknown as typeof childProcess.execFile,
+		);
+		try {
+			const harness = buildIdleHarness(undefined, noRebase, [], {
+				available: () => true,
+				split: async () => ({ paneId: "w1:p3", start: async () => undefined }),
+			});
+			harness.agent.error = "fetch failed";
+			harness.agent.responseText = "partial answer";
+			harness.agent.pendingSquashMessage!.details.ok = false;
+			const row = () => harness.widgetComponent().render(140).join("\n");
+
+			expect(row()).toMatch(/✗ Side chats[^]*✗ \/side.*failed[^]*Error: fetch failed/);
+			expect(harness.foregroundCalls.filter(({ text }) => text === "Error: fetch failed").at(-1)?.color).toBe("error");
+			harness.openViewer();
+			harness.viewer().handleInput?.("c");
+			expect(harness.viewer().render(140).join("\n")).toMatch(/✗ \/side.*failed[^]*fetch failed[^]*Enter steer/);
+			harness.viewer().handleInput?.("\x1b");
+			await harness.settleViewer();
+			harness.sendWidgetKey("c");
+			expect(copied, "c must copy the error, from the overlay and from the row").toEqual(["fetch failed", "fetch failed"]);
+
+			harness.sendWidgetKey(key);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(harness.retireCalls()).toBe(1);
+			expect(row()).toMatch(/✗ Side chats[^]*Error: fetch failed/);
+		} finally {
+			clipboard.mockRestore();
+		}
+	});
+
 	test("draws a failed snapshot's Error line in the theme's error color", () => {
 		const truecolor: Record<string, string> = { error: "224;108;117", dim: "74;80;90", muted: "118;118;118" };
 		const theme = {

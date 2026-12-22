@@ -416,7 +416,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		await lifecycle;
 	});
 
-	test("a turn failure keeps its error in the widget without a transcript card", async () => {
+	test("a turn failure keeps its error on a parked, steerable row without a transcript card", async () => {
 		const session = {
 			isStreaming: false,
 			agent: { state: { messages: [] } },
@@ -445,13 +445,17 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		);
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		agent.resume?.("go");
-		await lifecycle;
+		await new Promise<void>((resolve) => setImmediate(resolve));
 
-		expect(agent.status).toBe("error");
+		expect(agent.status).toBe("idle");
 		expect(agent.error).toBe("provider exploded");
-		expect(completed).toHaveLength(1);
-		expect(completed[0]?.details.ok).toBe(false);
+		expect(agent.resume, "Expected the failed chat to wait for another message").toBeFunction();
+		expect(agent.pendingSquashMessage?.details.ok).toBe(false);
+		expect(completed).toEqual([]);
 		expect(entries, "Expected no transcript error card").toEqual([]);
+
+		agent.retire?.();
+		await lifecycle;
 	});
 
 	test("a bind failure settles through the same error path instead of stranding the row", async () => {

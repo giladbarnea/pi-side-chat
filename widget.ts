@@ -9,6 +9,7 @@ import {
 	AgentViewer,
 	type AgentViewerAction,
 	type AgentViewerActions,
+	agentFailed,
 	describeActivity,
 	isLiveAgent,
 	isRunningAgent,
@@ -297,10 +298,9 @@ export class UserAgentWidget {
 			return { consume: true };
 		}
 		if (matchesKey(data, "c") && selected) {
-			const text =
-				isRunningAgent(selected.agent) || selected.agent.ok
-					? selected.agent.responseText
-					: (selected.agent.error ?? "");
+			const text = agentFailed(selected.agent)
+				? (selected.agent.error ?? "")
+				: selected.agent.responseText;
 			this.copyToClipboard(selected.agent.id, text, "response");
 			return { consume: true };
 		}
@@ -406,7 +406,7 @@ export class UserAgentWidget {
 		if (idleAgent) {
 			idleAgent.status = "posted";
 			this.retireRunning(idleAgent);
-			this.snapshot(idleAgent, { ok: true, pendingSquashMessage: idleAgent.pendingSquashMessage });
+			this.snapshot(idleAgent, { ok: !agentFailed(idleAgent), pendingSquashMessage: idleAgent.pendingSquashMessage });
 		}
 		// The lifecycle disposes the child session asynchronously; another Pi may open the file only after that.
 		await [...this.runningAgents].find((agent) => agent.id === agentId)?.finished;
@@ -666,7 +666,7 @@ export class UserAgentWidget {
 		const anyRunning = entries.some(
 			(entry) => entry.kind === "running" && isLiveAgent(entry.agent),
 		);
-		const anyError = this.completedAgents.some((agent) => !agent.ok);
+		const anyError = entries.some((entry) => agentFailed(entry.agent));
 		const headingColor = anyRunning ? "accent" : anyError ? "error" : "success";
 		const headingGlyph = anyRunning ? "●" : anyError ? "✗" : "✓";
 		const lines = [
@@ -775,26 +775,26 @@ export class UserAgentWidget {
 		const running = isRunningAgent(agent);
 		const inFlight = isLiveAgent(agent);
 		const paneLabel = running ? undefined : agent.paneLabel;
-		const ok = running ? agent.error === undefined : agent.ok;
+		const ok = !agentFailed(agent);
 		const status = inFlight
 			? "running"
-			: running
-				? "idle"
-				: paneLabel
-					? paneLabel
-					: ok
-						? "completed"
-						: "failed";
+			: paneLabel
+				? paneLabel
+				: !ok
+					? "failed"
+					: running
+						? "idle"
+						: "completed";
 		const marker = selected ? theme.fg("accent", "⏺") : theme.fg("dim", "◯");
 		const icon = inFlight
 			? theme.fg("accent", SPINNER[this.frame % SPINNER.length])
-			: running
-				? theme.fg("muted", "◉")
-				: paneLabel
-					? theme.fg("muted", "⧉")
-					: ok
-						? theme.fg("success", "✓")
-						: theme.fg("error", "✗");
+			: paneLabel
+				? theme.fg("muted", "⧉")
+				: !ok
+					? theme.fg("error", "✗")
+					: running
+						? theme.fg("muted", "◉")
+						: theme.fg("success", "✓");
 		const parts = [agent.modelLabel, status];
 		if (inFlight) parts.push(contextLabel(agent.inheritedContext));
 		const mainContext = mainContextLabel(agent.mainContextState);

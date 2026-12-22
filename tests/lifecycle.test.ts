@@ -11,13 +11,15 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { AgentViewer } from "../agent-viewer.ts";
 import { reportAgentFailure, runChildTurns, subscribeToChildSession } from "../runner.ts";
-import type { AgentResultMessage, ExtensionAPI, RunningAgent, UIContext } from "../shared.ts";
+import type { AgentResultMessage, ExtensionAPI, RunningAgent, Theme, UIContext } from "../shared.ts";
 import { UserAgentWidget } from "../widget.ts";
 
 async function createHarness(
 	extension: ExtensionFactory = () => undefined,
 	responseError: (requestNumber: number) => string | undefined = () => undefined,
+	apiKey = "test-only",
 ) {
 	const directory = mkdtempSync(join(tmpdir(), "pi-user-agents-lifecycle-"));
 	const settingsManager = SettingsManager.inMemory({
@@ -33,7 +35,7 @@ async function createHarness(
 	});
 	modelRuntime.registerProvider("lifecycle-test", {
 		api: "openai-completions",
-		apiKey: "test-only",
+		apiKey,
 		baseUrl: "http://unused.invalid",
 		models: [{
 			id: "test",
@@ -105,6 +107,7 @@ async function createHarness(
 	};
 	const deliveries: AgentResultMessage[] = [];
 	const settlements: boolean[] = [];
+	let shuttingDown = false;
 	const idle = Promise.withResolvers<void>();
 	const widget = {
 		update: () => { if (agent.status === "idle") idle.resolve(); },
@@ -116,10 +119,11 @@ async function createHarness(
 		if (event.type === "agent_settled") settlements.push(event.aborted);
 	});
 	return {
-		agent, deliveries, settlements, session,
+		agent, deliveries, settlements, session, modelRuntime,
+		shutDown() { shuttingDown = true; },
 		start() {
-			agent.finished = runChildTurns(pi, () => false, agent.task, session, agent, widget)
-				.catch((error: unknown) => reportAgentFailure(pi, () => false, agent, widget, error));
+			agent.finished = runChildTurns(pi, () => shuttingDown, agent.task, session, agent, widget)
+				.catch((error: unknown) => reportAgentFailure(pi, () => shuttingDown, agent, widget, error));
 			return Promise.race([agent.finished, idle.promise]);
 		},
 		async dispose() {
@@ -279,6 +283,104 @@ test("a pre-start detach ends without starting a prompt or parking", async () =>
 		expect(harness.session.messages).toEqual([]);
 		expect(harness.deliveries).toEqual([]);
 		expect(harness.agent.resume).toBeUndefined();
+	} finally {
+		await harness.dispose();
+	}
+});
+
+test.each([false, true])("a chat that lost its connection takes a steering message and continues (squash=%s)", async (squash) => {
+	const offline = "fetch failed: getaddrinfo ENOTFOUND chatgpt.com";
+	const harness = await createHarness(undefined, (requestNumber) => (requestNumber <= 2 ? offline : undefined));
+	harness.agent.notifyMainAgent = squash;
+	harness.agent.mainContextState = squash ? "will-squash" : "separate";
+	const plain = (_color: string, text: string) => text;
+	const viewer = new AgentViewer(
+		{ requestRender: () => undefined, terminal: { rows: 60 } } as never,
+		harness.agent,
+		{ fg: plain, bg: plain, bold: (text: string) => text } as unknown as Theme,
+		() => undefined,
+		{
+			canSquashMainContext: () => false, canRebaseMainContext: () => false,
+			herdrBlockReason: () => "no herdr in this test",
+		} as never,
+	);
+	const screen = () => viewer.render(160).join("\n");
+	const steer = async (message: string) => {
+		const settled = harness.settlements.length + 1;
+		viewer.handleInput("\r");
+		expect(screen(), "Enter must open the steering input on a failed chat").toContain("✎ steer");
+		for (const character of message) viewer.handleInput(character);
+		viewer.handleInput("\r");
+		for (let wait = 0; wait < 200 && harness.settlements.length < settled; wait += 1) await Bun.sleep(10);
+		await Bun.sleep(10);
+	};
+	try {
+		await harness.start();
+		expect(screen()).toContain(offline);
+		expect(screen()).toContain("failed");
+		await steer("still offline");
+		expect(screen(), "A second failure must show its error again").toContain(offline);
+		await steer("back online");
+
+		expect(harness.agent.responseText).toBe("Answer 3");
+		expect(screen(), "A recovered chat must not keep its old error").not.toContain(offline);
+		expect(
+			harness.session.messages.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content)),
+			"The steered chat must continue the same conversation",
+		).toEqual(["do the task", "still offline", "back online"].map((text) => JSON.stringify([{ type: "text", text }])));
+		expect(harness.deliveries.map((message) => message.details.ok)).toEqual(squash ? [false, false, true] : []);
+	} finally {
+		viewer.dispose();
+		await harness.dispose();
+	}
+});
+
+test.each([false, true])("a chat that failed before Pi recorded its task still gets the task (squash=%s)", async (squash) => {
+	const harness = await createHarness(undefined, undefined, "$SIDE_TEST_KEY_THAT_IS_NOT_SET");
+	harness.agent.notifyMainAgent = squash;
+	const userTexts = (messages: readonly { role: string; content?: unknown }[]) => messages
+		.filter((message) => message.role === "user")
+		.map((message) => (message.content as Array<{ text: string }>)[0]!.text);
+	const settled = async (condition: () => boolean) => {
+		for (let wait = 0; wait < 200 && !condition(); wait += 1) await Bun.sleep(10);
+	};
+	try {
+		await harness.start();
+		expect(harness.agent.error).toContain("No API key found");
+		expect(harness.session.messages, "This failure must come before Pi records the task").toEqual([]);
+		harness.agent.resume!("try again");
+		await settled(() => harness.agent.error !== undefined);
+		expect(harness.session.messages).toEqual([]);
+
+		await harness.modelRuntime.setRuntimeApiKey("lifecycle-test", "now-logged-in");
+		harness.agent.resume!("I logged in");
+		await settled(() => harness.settlements.length > 0);
+		await Bun.sleep(10);
+
+		const sent = ["do the task", "try again", "I logged in"];
+		expect(harness.agent.error).toBeUndefined();
+		expect(userTexts(harness.session.messages), "The chat must get its task, then each message once, in order").toEqual(sent);
+		const record = squash ? harness.deliveries.at(-1) : harness.agent.pendingSquashMessage;
+		expect(record?.details.ok).toBe(true);
+		for (const text of sent) expect(record?.content, "The main agent's record must show what the chat was sent").toContain(text);
+
+		if (squash) return;
+		harness.agent.resume!("one more thing");
+		await settled(() => harness.settlements.length > 1);
+		expect(userTexts(harness.session.messages)).toEqual([...sent, "one more thing"]);
+	} finally {
+		await harness.dispose();
+	}
+});
+
+test("a turn that fails while Pi shuts down ends the chat instead of parking it", async () => {
+	const harness = await createHarness(undefined, () => "fetch failed");
+	harness.shutDown();
+	try {
+		await harness.start();
+		const outcome = await Promise.race([harness.agent.finished.then(() => "ended"), Bun.sleep(200).then(() => "parked")]);
+		expect(outcome, "A parked chat would keep Pi from quitting").toBe("ended");
+		expect(harness.deliveries).toEqual([]);
 	} finally {
 		await harness.dispose();
 	}
