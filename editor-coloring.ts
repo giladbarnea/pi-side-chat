@@ -24,8 +24,18 @@ export type AgentColorSpan = { start: number; end: number; color: ThemeColor };
 type LayoutLine = { text: string; hasCursor?: boolean; cursorPos?: number };
 type ColoringRuntimeEditor = EditorComponent & {
 	getLines?: () => string[];
+	/** Up to Pi 1.10: lays out the whole text. */
 	layoutText?: (contentWidth: number) => LayoutLine[];
+	/** Since Pi 1.11: new layout lines for the visible rows of a cached layout. */
+	layoutRows?: (
+		layout: VisualLayout,
+		start: number,
+		end: number,
+		cursorRow: number,
+	) => LayoutLine[];
 };
+/** Pi's cached layout, which cursor movement also reads. Never write to it. */
+type VisualLayout = { readonly rows: readonly { logicalLine: number; startCol: number }[] };
 
 const COLORED_EDITOR = Symbol.for("pi-side-chat:coloring-editor");
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -70,17 +80,17 @@ export function decorateColoringEditor<T extends EditorComponent>(
 ): T {
 	const runtimeEditor = editor as T & ColoredEditor;
 	if (runtimeEditor[COLORED_EDITOR]) return editor;
-	const layoutText = runtimeEditor.layoutText;
-	const getLines = runtimeEditor.getLines;
-	if (typeof layoutText !== "function" || typeof getLines !== "function")
-		throw new Error("pi-side-chat coloring requires editor.layoutText() and editor.getLines()");
-	runtimeEditor.layoutText = (contentWidth: number): LayoutLine[] => {
-		const layoutLines = layoutText.call(editor, contentWidth);
+	const { layoutRows, layoutText, getLines } = runtimeEditor;
+	if (!(layoutRows || layoutText) || !getLines)
+		throw new Error(
+			"pi-side-chat coloring requires editor.getLines() and editor.layoutRows() or editor.layoutText()",
+		);
+	/** Paint layout lines whose first one starts at column `offset` of the first logical line. */
+	const paintLayoutLines = (layoutLines: LayoutLine[], offset: number): LayoutLine[] => {
 		const line = getLines.call(editor)[0] ?? "";
 		const spans = computeAgentColorSpans(line, isValueValid);
 		if (spans === undefined) return layoutLines;
 		const theme = getTheme();
-		let offset = 0;
 		for (const layoutLine of layoutLines) {
 			const rawLength = layoutLine.text.length;
 			const styled = styleLayoutSlice(
@@ -97,6 +107,15 @@ export function decorateColoringEditor<T extends EditorComponent>(
 		}
 		return layoutLines;
 	};
+	if (layoutRows)
+		runtimeEditor.layoutRows = (layout, start, end, cursorRow) => {
+			const layoutLines = layoutRows.call(editor, layout, start, end, cursorRow);
+			const { logicalLine, startCol } = layout.rows[start]!;
+			return logicalLine === 0 ? paintLayoutLines(layoutLines, startCol) : layoutLines;
+		};
+	else if (layoutText)
+		runtimeEditor.layoutText = (contentWidth) =>
+			paintLayoutLines(layoutText.call(editor, contentWidth), 0);
 	runtimeEditor[COLORED_EDITOR] = true;
 	return editor;
 }

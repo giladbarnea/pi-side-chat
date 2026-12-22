@@ -278,6 +278,79 @@ describe("editor semantic coloring", () => {
 		);
 	});
 
+	describe("a command line wrapped over three visual rows", () => {
+		// At width 24 Pi wraps this line before "--tools" (column 22) and before "the" (column 42).
+		const command = "/side --thinking high --tools read review the plan";
+		const firstRow = `${colored("accent", "/side")} ${colored("syntaxType", "--thinking")} ${colored("syntaxString", "high")}`;
+		const secondRow = `${colored("syntaxType", "--tools")} ${colored("syntaxString", "read")} review`;
+
+		async function createWrappedHarness(text: string) {
+			const harness = await createEditorHarness(undefined, [], [{ name: "read", description: "Read files" }], [], {
+				themeFg: createMarkingThemeFg(new Set()),
+			});
+			harness.editor.setText(text);
+			return {
+				...harness,
+				/** The prompt rows between the editor's borders. */
+				rows: () => harness.renderRaw(24).split("\n").slice(1, -1).map((row) => row.trimEnd()),
+			};
+		}
+
+		test("paints each row's own tokens", async () => {
+			const harness = await createWrappedHarness(command);
+			assert.deepEqual(harness.rows(), [firstRow, secondRow, `the plan${CURSOR_OPEN} ${CURSOR_CLOSE}`]);
+		});
+
+		test("keeps the cursor on its character inside and right after a token on a later row", async () => {
+			const harness = await createWrappedHarness(command);
+			harness.moveCursorLeft(command.length - command.indexOf("ad review"));
+			assert.equal(
+				harness.rows()[1],
+				`${colored("syntaxType", "--tools")} ${colored("syntaxString", "re")}${CURSOR_OPEN}a${CURSOR_CLOSE}${colored("syntaxString", "d")} review`,
+			);
+			harness.press("\x1b[C");
+			harness.press("\x1b[C");
+			assert.equal(
+				harness.rows()[1],
+				`${colored("syntaxType", "--tools")} ${colored("syntaxString", "read")}${CURSOR_OPEN} ${CURSOR_CLOSE}review`,
+			);
+		});
+
+		// The harness terminal has 40 rows, so Pi shows at most 12 prompt rows.
+		test("paints the visible part when the prompt scrolls into the command line", async () => {
+			const harness = await createWrappedHarness([command, ...Array(10).fill("more")].join("\n"));
+			assert.deepEqual(harness.rows().slice(0, 3), [secondRow, "the plan", "more"]);
+		});
+
+		test("paints nothing once the prompt scrolls past the command line, and paints it again on return", async () => {
+			const laterLines = Array(12).fill("/side --tools read");
+			const harness = await createWrappedHarness([command, ...laterLines].join("\n"));
+			const scrolledPast = harness.rows();
+			assert.equal(scrolledPast.length, 12);
+			assert.ok(
+				!scrolledPast.join("\n").includes("\x1b[38;5;"),
+				`Expected only the first line to count as a command.\nRendered:\n${JSON.stringify(scrolledPast)}`,
+			);
+			for (let step = 0; step < 14; step += 1) harness.press("\x1b[A");
+			assert.deepEqual(harness.editor.getCursor(), { line: 0, col: 18 });
+			assert.equal(harness.rows()[1], secondRow);
+		});
+
+		test("wrapping and cursor movement keep using the raw text after a colored render", async () => {
+			const harness = await createWrappedHarness(command);
+			const rendered = harness.rows();
+			assert.deepEqual(harness.rows(), rendered, "A second render must not paint painted text");
+			harness.press("\x1b[A");
+			assert.deepEqual(harness.editor.getCursor(), { line: 0, col: 22 + "the plan".length });
+			harness.press("\x1b[A");
+			assert.deepEqual(harness.editor.getCursor(), { line: 0, col: "the plan".length });
+			harness.press("\x1b[B");
+			harness.press("\x1b[B");
+			harness.type(" now");
+			assert.deepEqual(harness.rows(), [firstRow, secondRow, `the plan now${CURSOR_OPEN} ${CURSOR_CLOSE}`]);
+		});
+	});
+
 	test("leaves non-agent input completely unstyled", async () => {
 		const harness = await createEditorHarness(undefined, [], [], [], {
 			themeFg: createMarkingThemeFg(new Set()),
