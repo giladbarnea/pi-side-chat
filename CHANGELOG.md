@@ -5,5 +5,5 @@
 ## Unreleased
 
 - Breaking: Side now needs Pi 1.10 or newer.
-- You can continue a side chat that failed: press Enter and send it a message. The main agent no longer hears about the failure. `-s`, `s` and `r` bring in only the result, once a try succeeds.
+- You can continue a side chat that failed: open it, press Enter and send a message. The failure never reaches the main agent, not even with `-s`.
 - Fixed: Pi starts even when a Pi update removes something that Side's colors and autocomplete need. They turn off with a warning, and `/side` still works.
