@@ -48,7 +48,6 @@ export default function userAgent(pi: ExtensionAPI): void {
 				() => ++nextAgentNumber,
 				"side",
 				args,
-				`/side ${args}`.trim(),
 				ctx,
 			);
 		},

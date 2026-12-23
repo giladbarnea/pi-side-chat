@@ -182,7 +182,6 @@ function buildHarness(
 		model: "provider/model",
 		modelLabel: "model",
 		task: "inspect the repository",
-		invocation: "/side inspect the repository",
 		notifyMainAgent: false,
 		status: options.status ?? "idle",
 		startedAt: Date.now() - 1_000,

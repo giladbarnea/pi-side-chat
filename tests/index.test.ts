@@ -30,7 +30,6 @@ function completedSquash(): {
 		model: "provider/model",
 		modelLabel: "model",
 		task: "review the migration",
-		invocation: "/side -s review the migration",
 		notifyMainAgent: true,
 		dispatchBaseFingerprint: "[]",
 		mainContextState: "will-squash",

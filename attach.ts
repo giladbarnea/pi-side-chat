@@ -121,7 +121,6 @@ export function buildAttachedAgent(
 	sequenceNumber: number,
 	childSessionManager: SessionManager,
 	model: Model,
-	invocation: string,
 	record?: DispatchRecordData,
 ): RunningAgent {
 	const contextMessages = childSessionManager.buildSessionContext().messages;
@@ -153,7 +152,6 @@ export function buildAttachedAgent(
 			record?.task ??
 			boundary?.task ??
 			(firstUserMessage === undefined ? "(no messages)" : userMessageText(firstUserMessage)),
-		invocation,
 		notifyMainAgent: false,
 		dispatchBaseFingerprint: boundary
 			? conversationFingerprint(boundary.base)
@@ -294,7 +292,6 @@ async function attachUserAgent(
 		nextAgentNumber(),
 		childSessionManager,
 		model,
-		`/side-attach ${query}`,
 		record,
 	);
 	runningAgent.session = session;

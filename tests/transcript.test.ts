@@ -29,7 +29,6 @@ function completedAgent(): RunningAgent {
 		model: "provider/model",
 		modelLabel: "model",
 		task: "review the migration",
-		invocation: "/side review the migration",
 		notifyMainAgent: false,
 		dispatchBaseFingerprint: "[]",
 		mainContextState: "separate",

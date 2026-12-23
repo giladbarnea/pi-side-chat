@@ -73,7 +73,6 @@ export async function handleAgentCommand(
 	nextAgentNumber: () => number,
 	command: AgentCommandName,
 	args: string,
-	invocation: string,
 	ctx: ExtensionCommandContext,
 ): Promise<void> {
 	try {
@@ -85,7 +84,6 @@ export async function handleAgentCommand(
 			nextAgentNumber,
 			command,
 			args,
-			invocation,
 			ctx,
 		);
 	} catch (error) {
@@ -101,7 +99,6 @@ async function startUserAgent(
 	nextAgentNumber: () => number,
 	command: AgentCommandName,
 	args: string,
-	invocation: string,
 	ctx: ExtensionCommandContext,
 ): Promise<void> {
 	const parsed = parseAgentCommand(args, command);
@@ -132,7 +129,6 @@ async function startUserAgent(
 		command,
 		model,
 		parsed,
-		invocation,
 		conversationFingerprint(inheritedMessages),
 	);
 
@@ -283,7 +279,6 @@ function createRunningAgent(
 	command: AgentCommandName,
 	model: Model,
 	parsed: ParsedAgentCommand,
-	invocation: string,
 	dispatchBaseFingerprint: string,
 ): RunningAgent {
 	return {
@@ -294,7 +289,6 @@ function createRunningAgent(
 		model: formatModel(model),
 		modelLabel: formatModelLabel(model),
 		task: parsed.task,
-		invocation,
 		notifyMainAgent: parsed.squash,
 		dispatchBaseFingerprint,
 		mainContextState: parsed.squash ? "will-squash" : "separate",

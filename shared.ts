@@ -159,9 +159,7 @@ export type RunningAgent = {
 	model: string;
 	modelLabel: string;
 	task: string;
-	/** The slash command line as the user typed it, e.g. `/side -s fix the bug`. */
-	invocation: string;
-	/** -s/--squash: post invocation+result to the main agent and trigger its turn, instead of waiting quietly for the next user prompt. */
+	/** -s/--squash: post the result to the main agent and trigger its turn, instead of waiting quietly for the next user prompt. */
 	notifyMainAgent: boolean;
 	/** Fingerprint of the main context the child was dispatched from ("[]" for -i); the rebase fast-forward base. */
 	dispatchBaseFingerprint: string;

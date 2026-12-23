@@ -1107,7 +1107,6 @@ describe("runChildTurns — main-context delivery", () => {
 			model: "provider/model",
 			modelLabel: "model",
 			task: "plan the migration",
-			invocation: "/side -s plan the migration",
 			notifyMainAgent: squash,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "will-squash",
@@ -1187,7 +1186,6 @@ describe("runChildTurns — main-context delivery", () => {
 			model: "provider/model",
 			modelLabel: "model",
 			task: "plan the migration",
-			invocation: "/side plan the migration",
 			notifyMainAgent: true,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "will-squash",
@@ -1275,7 +1273,6 @@ describe("runChildTurns — main-context delivery", () => {
 			model: "provider/model",
 			modelLabel: "model",
 			task: "plan the migration",
-			invocation: "/side -s plan the migration",
 			notifyMainAgent: true,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "will-squash",
@@ -1345,7 +1342,6 @@ describe("subscribeToChildSession — capturing a live child compaction", () => 
 			model: "provider/model",
 			modelLabel: "model",
 			task: "long task",
-			invocation: "/side long task",
 			notifyMainAgent: false,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "separate",
@@ -1528,7 +1524,6 @@ describe("handleAgentCommand -h — an agent born in a herdr pane", () => {
 						() => 1,
 						"side",
 						"--tools read,grep --no-session -h audit the migration",
-						"/side --tools read,grep --no-session -h audit the migration",
 						ctx,
 					),
 				));
@@ -1614,7 +1609,6 @@ describe("handleAgentCommand -h — an agent born in a herdr pane", () => {
 					() => 1,
 					"side",
 					"-h audit the migration",
-					"/side -h audit the migration",
 					ctx,
 				);
 
@@ -1643,7 +1637,7 @@ describe("handleAgentCommand -h — an agent born in a herdr pane", () => {
 		const runningAgents = new Set<RunningAgent>();
 		const widget = new UserAgentWidget(runningAgents, ...noopWidgetDependencies);
 		await inside(() =>
-			handleAgentCommand(fakePi, runningAgents, widget, () => false, () => 1, "side", args, `/side ${args}`, ctx),
+			handleAgentCommand(fakePi, runningAgents, widget, () => false, () => 1, "side", args, ctx),
 		);
 		expect(notifications.filter(({ level }) => level === "error")).toEqual([]);
 		expect(runningAgents.size, "Expected nothing to run in this process").toBe(0);
@@ -1788,7 +1782,6 @@ describe("handleAgentCommand -h — an agent born in a herdr pane", () => {
 					() => 1,
 					"side",
 					"--tmux audit the migration",
-					"/side --tmux audit the migration",
 					ctx,
 				);
 				expect(notifications.at(-1)).toEqual({ message: "/side --tmux needs Pi to run inside tmux", level: "error" });

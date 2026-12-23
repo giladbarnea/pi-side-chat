@@ -225,7 +225,7 @@ describe("buildAttachedAgent — an idle, steerable row rebuilt from the child's
 			...dispatched,
 		]);
 		try {
-			const agent = buildAttachedAgent(7, sessionManager, model, "/side-attach 0199");
+			const agent = buildAttachedAgent(7, sessionManager, model);
 
 			expect(agent.id).toBe("user-7");
 			expect(agent.sessionId).toBe(sessionManager.getSessionId());
@@ -261,7 +261,7 @@ describe("buildAttachedAgent — an idle, steerable row rebuilt from the child's
 	test("a child without a dispatch boundary attaches whole: full context, first prompt as task, no fast-forward base", () => {
 		const { sessionManager, sessionDirectory } = reopenedChildSession(inherited);
 		try {
-			const agent = buildAttachedAgent(2, sessionManager, model, "/side-attach 0199");
+			const agent = buildAttachedAgent(2, sessionManager, model);
 
 			expect(agent.task).toBe("original main prompt");
 			expect(agent.conversationMessages.map((message) => message.role)).toEqual([
@@ -319,7 +319,6 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 			model: "openai-codex/gpt-5.6-luna",
 			modelLabel: "luna",
 			task: "review the migration",
-			invocation: "/side-attach child-session-1",
 			notifyMainAgent: false,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "separate",
@@ -633,7 +632,6 @@ describe("handleAttachCommand — the /side-attach command", () => {
 				model: "provider/model",
 				modelLabel: "model",
 				task: "plan the migration",
-				invocation: "/side plan the migration",
 				notifyMainAgent: false,
 				dispatchBaseFingerprint: "[]",
 				mainContextState: "separate",
@@ -673,7 +671,6 @@ describe("handleAttachCommand — the /side-attach command", () => {
 				model: "provider/model",
 				modelLabel: "model",
 				task: "plan the migration",
-				invocation: "/side plan the migration",
 				notifyMainAgent: false,
 				dispatchBaseFingerprint: "[]",
 				mainContextState: "separate",
@@ -769,7 +766,7 @@ describe("attach re-arms the rebase fast-forward — the round-tripped base fing
 			const reopened = SessionManager.open(child.getSessionFile() as string);
 			const model = { provider: "openai-codex", id: "gpt-5.6-luna", name: "luna" } as Model;
 
-			const agent = buildAttachedAgent(1, reopened, model, "/side-attach x");
+			const agent = buildAttachedAgent(1, reopened, model);
 
 			expect(
 				agent.dispatchBaseFingerprint,
@@ -874,7 +871,7 @@ describe("dispatch record — the dispatch-time facts attach cannot read from me
 			const reopened = SessionManager.open(child.getSessionFile() as string);
 			const model = { provider: "openai-codex", id: "gpt-5.6-luna", name: "luna" } as Model;
 
-			const agent = buildAttachedAgent(3, reopened, model, "/side-attach x", {
+			const agent = buildAttachedAgent(3, reopened, model, {
 				forwardedArgs: [],
 				task: "the stored task",
 				isolate: true,
