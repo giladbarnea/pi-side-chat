@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,6 +9,7 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
+import { matchChildSessionFiles } from "../attach.ts";
 import userAgents from "../index.ts";
 import type { UIContext } from "../shared.ts";
 import { withLaunchArgs, withTemporaryAgentDir } from "./agent-dir.ts";
@@ -26,10 +27,10 @@ type ScriptedAnswer = {
 	/** Answer once this resolves. */
 	after?: Promise<void>;
 };
-type Script = { answers: ScriptedAnswer[]; mainRequests: string[] };
+type Script = { answers: ScriptedAnswer[]; mainRequests: string[]; sideRequests: string[] };
 
 const OFFLINE = "getaddrinfo ENOTFOUND api.example.com";
-const script: Script = { answers: [], mainRequests: [] };
+const script: Script = { answers: [], mainRequests: [], sideRequests: [] };
 (globalThis as Record<string, unknown>).failedChatScript = script;
 
 /** The main agent runs on `main` and side chats on `side`, whose answers come from the script above. */
@@ -45,7 +46,7 @@ export default function (pi) {
 		models: ["main", "side"].map((id) => ({ id, name: id, reasoning: false, input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 })),
 		streamSimple: (model, context, options) => {
-			if (model.id === "main") script.mainRequests.push(JSON.stringify(context.messages.filter((message) => message.role !== "system")));
+			script[model.id + "Requests"].push(JSON.stringify(context.messages.filter((message) => message.role !== "system")));
 			const answer = model.id === "main" ? { text: "main answer" } : script.answers.shift();
 			const stopReason = answer.hangs ? "aborted" : answer.error ? "error" : answer.length ? "length" : answer.toolCall ? "toolUse" : "stop";
 			const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
@@ -168,6 +169,7 @@ async function withMain(
 	writeFileSync(models, MODELS_SOURCE);
 	script.answers = [...answers];
 	script.mainRequests = [];
+	script.sideRequests = [];
 	try {
 		await withTemporaryAgentDir((cwd) =>
 			withLaunchArgs(["-e", models], async () => {
@@ -255,6 +257,9 @@ async function closeAndAttach(main: MainSession, reopen: () => Promise<MainSessi
 	return reopened;
 }
 
+afterEach(() => {
+	delete process.env.SIDE_TEST_LOGIN;
+});
 afterEach(() => expect(script.answers, "Every scripted answer should have been used").toEqual([]));
 
 describe("a failed side chat is the user's concern", () => {
@@ -569,30 +574,26 @@ describe("every way a run can end", () => {
 
 	test("a message that Pi refuses after a good answer: s brings in that answer, and still does once the chat goes on", async () => {
 		process.env.SIDE_TEST_LOGIN = "local-test-only";
-		try {
-			await withMain([{ text: "The parser is fine", toolCall: "finish" }, { text: "The lexer is fine" }], async (main) => {
-				await main.session.prompt("/side -m locked/side audit the parser");
-				await until(() => main.rows().includes("The parser is fine") && main.rows().includes("idle"), "the first answer");
-				delete process.env.SIDE_TEST_LOGIN;
-				await main.session.modelRuntime.refreshProviderAvailability("locked", new AbortController().signal);
-				await main.steer("and the lexer?");
-				await until(() => main.rows().includes("No API key found"), "the refusal");
-				main.press("\x1b[B");
-				expect(main.rows()).toContain("s squash · r rebase");
-				main.press("\x1b");
-				process.env.SIDE_TEST_LOGIN = "local-test-only";
-				await main.session.modelRuntime.refreshProviderAvailability("locked", new AbortController().signal);
-				await main.steer("go on");
-				await until(() => main.rows().includes("The lexer is fine"), "the answer");
-				main.press("\x1b[B", "s");
-				await mainGotIt();
-				expect(squashedText(main).replace("locked/side", "scripted/side")).toBe(
-					squashOf(...firstTurn, ["user", "and the lexer?"], ["user", "go on"], ["assistant", "The lexer is fine"]),
-				);
-			});
-		} finally {
+		await withMain([{ text: "The parser is fine", toolCall: "finish" }, { text: "The lexer is fine" }], async (main) => {
+			await main.session.prompt("/side -m locked/side audit the parser");
+			await until(() => main.rows().includes("The parser is fine") && main.rows().includes("idle"), "the first answer");
 			delete process.env.SIDE_TEST_LOGIN;
-		}
+			await main.session.modelRuntime.refreshProviderAvailability("locked", new AbortController().signal);
+			await main.steer("and the lexer?");
+			await until(() => main.rows().includes("No API key found"), "the refusal");
+			main.press("\x1b[B");
+			expect(main.rows()).toContain("s squash · r rebase");
+			main.press("\x1b");
+			process.env.SIDE_TEST_LOGIN = "local-test-only";
+			await main.session.modelRuntime.refreshProviderAvailability("locked", new AbortController().signal);
+			await main.steer("go on");
+			await until(() => main.rows().includes("The lexer is fine"), "the answer");
+			main.press("\x1b[B", "s");
+			await mainGotIt();
+			expect(squashedText(main).replace("locked/side", "scripted/side")).toBe(
+				squashOf(...firstTurn, ["user", "and the lexer?"], ["user", "go on"], ["assistant", "The lexer is fine"]),
+			);
+		});
 	});
 
 	test("a message sent during a tool call, whose request fails: what the chat said beside the tool is no answer, also once attached", async () => {
@@ -650,11 +651,28 @@ describe("every way a run can end", () => {
 			}, { settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 60_000 } } });
 		});
 
+	test("Pi killed before the first answer: the attached chat goes on with its own model, not the main agent's", async () => {
+		await withMain([{ hangs: true }, { text: "The parser is fine" }], async (first, reopen) => {
+			await first.session.prompt("/side -m side audit the parser");
+			await until(() => script.answers.length === 1, "the request");
+			const { sessionManager } = first.session;
+			const [chat] = matchChildSessionFiles("", sessionManager.getSessionDir()).filter(({ sessionId }) => sessionId !== sessionManager.getSessionId());
+			const fileWhenKilled = readFileSync(chat!.file);
+			const main = await reopen();
+			// Closing Pi in order records the request as aborted; a killed Pi leaves the file as it was.
+			writeFileSync(chat!.file, fileWhenKilled);
+			await main.session.prompt(`/side-attach ${chat!.sessionId}`);
+			await main.steer("go on");
+			await until(() => main.rows().includes("The parser is fine"), "the answer of the chat's own model");
+		});
+	});
+
 	test("Pi closing after it refused the task for a missing login: the attached chat is failed, and gets its task with the next message", async () => {
-		await withMain([], async (first, reopen) => {
+		await withMain([{ text: "The parser is fine" }], async (first, reopen) => {
 			const before = mainContext(first);
 			await first.session.prompt("/side -m locked/side audit the parser");
 			await until(() => first.rows().includes("No API key found"), "the refusal");
+			process.env.SIDE_TEST_LOGIN = "local-test-only";
 			const main = await closeAndAttach(first, reopen);
 			expect(main.rows(), "The main agent's own answer is not the side chat's").not.toContain("main answer");
 			expect(main.rows()).toMatch(/✗ \/side.*failed/);
@@ -663,15 +681,14 @@ describe("every way a run can end", () => {
 			expect(mainContext(main)).toEqual(before);
 			expect([main.switchedTo, script.mainRequests]).toEqual([[], []]);
 
-			// Pi resumes this chat on the main agent's model, so its answer reads like the main agent's.
 			await main.steer("go on");
-			await until(() => main.rows().includes("main answer"), "the answer");
+			await until(() => main.rows().includes("The parser is fine"), "the answer of the chat's own model");
 			main.press("\x1b[B", "s");
-			await until(() => script.mainRequests.length > 1, "the main agent's turn");
-			expect(squashedText(main).replace("scripted/main", "scripted/side")).toBe(
-				squashOf(["user", "audit the parser"], ["user", "go on"], ["assistant", "main answer"]),
+			await mainGotIt();
+			expect(squashedText(main).replace("locked/side", "scripted/side")).toBe(
+				squashOf(["user", "audit the parser"], ["user", "go on"], ["assistant", "The parser is fine"]),
 			);
-			expect(script.mainRequests[0], "The chat must get its task").toContain("concurrently with the main session. audit the parser");
+			expect(script.sideRequests[0], "The chat must get its task").toContain("concurrently with the main session. audit the parser");
 		});
 	});
 });

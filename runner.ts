@@ -935,6 +935,8 @@ async function createChildSession(
 	logSteering(runningAgent.id, "session-bound", { streaming: session.isStreaming });
 	if (inheritedMessages.length > 0) {
 		persistMessages(childSessionManager, inheritedMessages, []);
+		// Again, after the snapshot: until the child answers, Pi would resume it with the model of main's last answer.
+		childSessionManager.appendModelChange(model.provider, model.id);
 		session.agent.state.messages = inheritedMessages;
 		logSteering(runningAgent.id, "context-inherited", { messageCount: inheritedMessages.length });
 	}
