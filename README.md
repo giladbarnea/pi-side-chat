@@ -60,7 +60,7 @@ By default, the main agent never learns a side chat happened. Ask one ten questi
 - **Squash (`s`, or dispatch with `-s`):** delivers a compact record: every message you sent and the final answer to each, with no thinking or tool traffic. Early turns survive even if the side chat compacted its own context.
 - **Rebase (`r`):** appends the side chat's whole conversation to the main session, as if you had prompted the main agent all along. Like a git fast-forward, it works only while the main conversation hasn't moved since the dispatch.
 
-**A failed side chat leaves no trace either,** not even with `-s`. Its row shows a red ✗ and the error, and there is nothing to squash or rebase. Send it a message to try again; once it succeeds, you can bring in the result, without the failure.
+**A failed side chat leaves no trace either,** not even with `-s`. Its row shows a red ✗ and the error. Send it a message to try again, or bring in the answers it gave before the failure with `s` or `r`. The failure itself never goes in.
 
 ---
 

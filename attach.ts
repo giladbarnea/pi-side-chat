@@ -32,6 +32,7 @@ import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
 	HerdrDelivery,
+	LastAnswer,
 	Model,
 	RunningAgent,
 } from "./shared.js";
@@ -182,9 +183,22 @@ export function buildAttachedAgent(
 		unsentInstruction: taskRefused ? backgroundInstruction(record.task, contextMessages) : undefined,
 		finished: Promise.resolve(),
 	};
-	if (responseText && failure === undefined)
-		agent.pendingSquashMessage = buildAgentResultMessage(agent, { display: false });
+	agent.lastAnswer = findLastAnswer(agent);
+	if (failure !== undefined) agent.pendingSquashMessage = agent.lastAnswer?.message;
+	else if (responseText) agent.pendingSquashMessage = buildAgentResultMessage(agent, { display: false });
 	return agent;
+}
+
+/** The last answer in a reopened conversation; a request that calls a tool is no answer. */
+function findLastAnswer(agent: RunningAgent): LastAnswer | undefined {
+	const index = agent.conversationMessages.findLastIndex(
+		(message) => message.role === "assistant" && message.stopReason === "stop" && runFailure(message) === undefined,
+	);
+	if (index === -1) return undefined;
+	const conversationMessages = agent.conversationMessages.slice(0, index + 1);
+	const responseText = assistantText(lastRequest(conversationMessages)!).trim();
+	const message = buildAgentResultMessage({ ...agent, conversationMessages, responseText }, { display: false });
+	return { message, messageCount: index + 1 };
 }
 
 /**

@@ -111,7 +111,7 @@ export class UserAgentWidget {
 		options: { squashable: boolean },
 	): void {
 		this.snapshot(agent, {
-			ok: true,
+			ok: !agentFailed(agent),
 			pendingSquashMessage: options.squashable ? resultMessage : undefined,
 		});
 	}
@@ -139,6 +139,7 @@ export class UserAgentWidget {
 			dispatchBaseFingerprint: agent.dispatchBaseFingerprint,
 			mainContextState: agent.mainContextState,
 			pendingSquashMessage: outcome.pendingSquashMessage,
+			lastAnswer: agent.lastAnswer,
 			ok: outcome.ok,
 			responseText: agent.responseText,
 			messages: structuredClone(transcriptMessages(agent)),
@@ -606,10 +607,9 @@ export class UserAgentWidget {
 		for (const other of [...this.runningAgents]) if (other !== agent) this.closeRunning(other);
 		for (const other of [...this.completedAgents]) if (other !== agent) this.removeCompleted(other);
 		const message = agent.pendingSquashMessage;
-		this.rebaseDelivery.deliver(
-			agent,
-			selectRebaseMessages(agent.task, structuredClone(transcriptMessages(agent))),
-		);
+		// After a failed try, only the conversation up to the last good answer goes in.
+		const messages = transcriptMessages(agent).slice(0, agentFailed(agent) ? agent.lastAnswer?.messageCount : undefined);
+		this.rebaseDelivery.deliver(agent, selectRebaseMessages(agent.task, structuredClone(messages)));
 		agent.pendingSquashMessage = undefined;
 		agent.mainContextState = "rebased";
 		if (isRunningAgent(agent)) {

@@ -876,6 +876,24 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 		}
 	});
 
+	test("a failed chat moved to a herdr pane still rebases only up to its last good answer", async () => {
+		const delivered: AgentMessage[][] = [];
+		const harness = buildIdleHarness(undefined, { canDeliver: () => true, deliver: (_agent, messages) => delivered.push(messages) }, [], {
+			available: () => true,
+			split: async () => ({ paneId: "w1:p3", start: async () => undefined }),
+		});
+		const { agent } = harness;
+		agent.lastAnswer = { message: agent.pendingSquashMessage!, messageCount: agent.conversationMessages.length };
+		agent.conversationMessages.push({ role: "user", content: "and then?", timestamp: 3 });
+		agent.error = "fetch failed";
+		harness.sendWidgetKey("\x1b[B");
+		harness.sendWidgetKey("h");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		harness.sendWidgetKey("\x1b[B");
+		harness.sendWidgetKey("r");
+		expect(delivered.map((messages) => messages.map((message) => message.role))).toEqual([["user", "assistant"]]);
+	});
+
 	test("failed chats below the last visible row still show, in red, in the count of hidden rows", () => {
 		const sibling = (number: number, error?: string) =>
 			({ ...buildIdleHarness().agent, id: `user-${number}`, startedAt: Date.now() + number, error }) satisfies RunningAgent;

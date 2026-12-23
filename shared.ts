@@ -136,6 +136,9 @@ export type AgentResultMessage = {
 	details: AgentCommandDetails;
 };
 
+/** The last complete answer of a side chat: its result message, and how many of the chat's messages it covers. */
+export type LastAnswer = { message: AgentResultMessage; messageCount: number };
+
 export type AgentCommandDetails = {
 	agentId?: string;
 	command: AgentCommandName;
@@ -185,8 +188,10 @@ export type RunningAgent = {
 	latestFinalizedMessage?: AgentMessage;
 	error?: string;
 	session?: AgentSession;
-	/** Latest completed turn's result message, deliverable to the main agent via the overlay's squash action. */
+	/** Latest completed turn's result message, or the last answer's after a failed one, deliverable to the main agent via the overlay's squash action. */
 	pendingSquashMessage?: AgentResultMessage;
+	/** What s and r still bring in after a later try failed. */
+	lastAnswer?: LastAnswer;
 	/** An instruction Pi rejected before recording it; it goes again ahead of the next one. */
 	unsentInstruction?: string;
 	/** Starts another turn on an idle agent; assigned while the lifecycle loop awaits the next instruction. */
@@ -211,6 +216,7 @@ export type CompletedAgent = {
 	dispatchBaseFingerprint: string;
 	mainContextState: MainContextState;
 	pendingSquashMessage?: AgentResultMessage;
+	lastAnswer?: LastAnswer;
 	ok: boolean;
 	responseText: string;
 	messages: AgentMessage[];

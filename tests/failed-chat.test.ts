@@ -43,7 +43,7 @@ export default function (pi) {
 		models: ["main", "side"].map((id) => ({ id, name: id, reasoning: false, input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 })),
 		streamSimple: (model, context, options) => {
-			if (model.id === "main") script.mainRequests.push(JSON.stringify(context.messages));
+			if (model.id === "main") script.mainRequests.push(JSON.stringify(context.messages.filter((message) => message.role !== "system")));
 			const answer = model.id === "main" ? { text: "main answer" } : script.answers.shift();
 			const stopReason = answer.hangs ? "aborted" : answer.error ? "error" : answer.length ? "length" : answer.toolCall ? "toolUse" : "stop";
 			const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
@@ -217,6 +217,16 @@ function squashedText(main: MainSession): string {
 	return (squashed[0] as { content: string }).content;
 }
 
+/** The main session as a rebase left it in its file: what the main agent reads, and nothing about a failure anywhere. */
+function rebasedTexts(main: MainSession): string[] {
+	const file = SessionManager.open(main.switchedTo[0]!);
+	expect(JSON.stringify(file.getEntries())).not.toMatch(/ENOTFOUND|Half an ans|terminated|too long|overloaded|errorMessage/);
+	return file.buildSessionContext().messages.filter((message) => message.role !== "system").map((message) => {
+		const content = (message as { content: string | Array<{ text: string }> }).content;
+		return typeof content === "string" ? content : content[0]!.text;
+	});
+}
+
 function squashOf(...turns: Array<[role: "user" | "assistant", text: string]>): string {
 	return [
 		"The user has dispatched a background sub-agent with a task. The sub-agent is done. The following is the back and forth between them:",
@@ -257,31 +267,6 @@ describe("a failed side chat is the user's concern", () => {
 				await failed(main, "terminated");
 				expect(mainContext(main)).toEqual(before);
 				expect(script.mainRequests, "A failure must not start a turn of the main agent").toEqual([]);
-			});
-		});
-
-	for (const [key, place] of [["s", "row"], ["s", "overlay"], ["r", "row"], ["r", "overlay"]] as const)
-		test(`${key} on a failed chat's ${place} brings nothing in, though an earlier answer and part of a new one exist`, async () => {
-			await withMain([{ text: "The parser is fine" }, { text: "Half an ans", error: OFFLINE }], async (main) => {
-				await main.session.prompt("/side -m side audit the parser");
-				await until(() => main.rows().includes("The parser is fine"), "the first answer");
-				await main.steer("and the lexer?");
-				await failed(main);
-				const before = mainContext(main);
-
-				main.press("\x1b[B");
-				if (place === "overlay") {
-					main.press("\r");
-					await Bun.sleep(0);
-				}
-				const shown = place === "row" ? main.rows() : main.overlay();
-				main.press(key);
-				await Bun.sleep(30);
-
-				expect(mainContext(main), "The failure must not reach the main agent").toEqual(before);
-				expect([main.switchedTo, script.mainRequests]).toEqual([[], []]);
-				expect(shown).toContain("failed");
-				expect(shown).not.toMatch(/s squash|r rebase/);
 			});
 		});
 
@@ -330,16 +315,7 @@ describe("a failed side chat is the user's concern", () => {
 
 			main.press("\x1b[B", "r");
 			expect(main.switchedTo).toHaveLength(1);
-			const file = SessionManager.open(main.switchedTo[0]!);
-			expect(JSON.stringify(file.getEntries()), "Not in the main session's file either, which the transcript shows").not.toMatch(
-				/ENOTFOUND|Half an ans/,
-			);
-			expect(
-				file.buildSessionContext().messages.filter((message) => message.role !== "system").map((message) => {
-					const content = (message as { content: string | Array<{ text: string }> }).content;
-					return typeof content === "string" ? content : content[0]!.text;
-				}),
-			).toEqual(["hello main", "main answer", "audit the parser", "go on", "The parser is fine"]);
+			expect(rebasedTexts(main)).toEqual(["hello main", "main answer", "audit the parser", "go on", "The parser is fine"]);
 		});
 	});
 
@@ -425,9 +401,11 @@ const SUCCESSES: Record<string, Ending> = {
 
 describe("every way a run can end", () => {
 	const firstTurn: Array<["user" | "assistant", string]> = [["user", "audit the parser"], ["assistant", "The parser is fine"]];
+	const FAILURE_WORDS = /Let me look|Half an ans|First half|too long|overloaded|ENOTFOUND|truncated|and the lexer/;
 	const mainGotIt = () => until(() => script.mainRequests.length > 0, "the main agent's turn");
 
 	for (const [name, { answers, settings, error, kept }] of Object.entries(FAILURES)) {
+		const compacted = answers.includes(SUMMARIES[0]!);
 		const keptTurn = kept ? [["assistant", kept] as ["assistant", string]] : [];
 
 		test(`${name}, with -s: only the user sees it, and a later answer arrives clean`, async () => {
@@ -445,17 +423,20 @@ describe("every way a run can end", () => {
 			}, { settings });
 		});
 
-		test(`${name}, on a second question: s and r stay off, also after Pi closed and the chat is attached`, async () => {
-			await withMain([{ text: "The parser is fine" }, ...answers, { text: "All fine" }], async (first, reopen) => {
+		test(`${name}, with no earlier answer: s and r stay off, also once Pi was closed and the chat attached`, async () => {
+			await withMain([...answers, { text: "All fine" }], async (first, reopen) => {
 				const before = mainContext(first);
 				await first.session.prompt("/side -m side audit the parser");
-				await until(() => first.rows().includes("The parser is fine"), "the first answer");
-				await first.steer("and the lexer?");
-				const staysOff = async (main: MainSession) => {
+				const showsOnlyTheFailure = async (main: MainSession) => {
 					await failed(main, error);
-					main.press("\x1b[B", "s", "r");
-					await Bun.sleep(30);
+					main.press("\x1b[B");
+					expect(main.rows()).toMatch(/✗ \/side.*failed/);
 					expect(main.rows()).not.toMatch(/s squash|r rebase/);
+					main.press("s", "r");
+					await Bun.sleep(30);
+					expect(mainContext(main), "The failure must not reach the main agent").toEqual(before);
+					expect([main.switchedTo, script.mainRequests]).toEqual([[], []]);
+
 					main.press("\r");
 					await Bun.sleep(0);
 					expect(main.overlay(), "The chat must show why it stopped").toContain(error!);
@@ -463,12 +444,10 @@ describe("every way a run can end", () => {
 					main.press("\x1b");
 					await Bun.sleep(0);
 					main.press("\x1b");
-					expect(mainContext(main), "The failure must not reach the main agent").toEqual(before);
-					expect([main.switchedTo, script.mainRequests]).toEqual([[], []]);
 				};
-				await staysOff(first);
+				await showsOnlyTheFailure(first);
 				const main = await closeAndAttach(first, reopen);
-				await staysOff(main);
+				await showsOnlyTheFailure(main);
 
 				await main.steer("go on");
 				await until(() => main.rows().includes("All fine"), "the answer");
@@ -476,12 +455,41 @@ describe("every way a run can end", () => {
 				await mainGotIt();
 				const text = squashedText(main);
 				expect(text).toContain("All fine");
-				expect(text).not.toMatch(/Let me look|Half an ans|too long|503|ENOTFOUND|truncated/);
+				if (!kept) expect(text).not.toMatch(FAILURE_WORDS);
 				// Pi's own compaction leaves an attached chat with a summary instead of its first messages.
-				if (settings !== COMPACTS || kept)
-					expect(text).toBe(squashOf(...firstTurn, ["user", "and the lexer?"], ...keptTurn, ["user", "go on"], ["assistant", "All fine"]));
+				if (!compacted) expect(text).toBe(squashOf(["user", "audit the parser"], ...keptTurn, ["user", "go on"], ["assistant", "All fine"]));
 			}, { settings });
 		});
+
+		for (const key of ["s", "r"])
+			for (const attached of [false, true])
+				test(`${name}, after a good answer: ${key} brings in what came before the failed try${attached ? ", also once attached" : ""}`, async () => {
+					await withMain([{ text: "The parser is fine" }, ...answers], async (first, reopen) => {
+						const before = mainContext(first);
+						await first.session.prompt("/side -m side audit the parser");
+						await until(() => first.rows().includes("The parser is fine"), "the first answer");
+						await first.steer("and the lexer?");
+						await failed(first, error);
+						const main = attached ? await closeAndAttach(first, reopen) : first;
+						await failed(main, error);
+						expect(mainContext(main), "Nothing goes in before the user asks").toEqual(before);
+						main.press("\x1b[B");
+						// Pi's own compaction leaves an attached chat with a summary instead of its first answer.
+						if (attached && compacted) return;
+						expect(main.rows()).toContain("s squash · r rebase");
+						main.press(key);
+						if (key === "s") {
+							await mainGotIt();
+							expect(squashedText(main)).toBe(squashOf(...firstTurn));
+							expect(script.mainRequests[0]).not.toMatch(FAILURE_WORDS);
+							expect(main.rows(), "The row keeps saying what failed").toContain(`Error: ${error}`);
+							expect(main.rows()).toContain("failed · squashed messages into context");
+							return;
+						}
+						expect(main.switchedTo).toHaveLength(1);
+						expect(rebasedTexts(main)).toEqual(["hello main", "main answer", "audit the parser", "The parser is fine"]);
+					}, { settings });
+				});
 	}
 
 	for (const [name, { answers, settings }] of Object.entries(SUCCESSES))

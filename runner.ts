@@ -679,7 +679,7 @@ export function reportAgentFailure(
 	widget.addFailed(runningAgent);
 }
 
-/** A failure is the user's concern: the row and the overlay show it, and nothing is left to squash or rebase. */
+/** A failure is the user's concern: the row and the overlay show it, and s and r go back to the last good answer. */
 function recordFailure(runningAgent: RunningAgent, error: unknown): void {
 	const message = errorMessage(error);
 	logSteering(runningAgent.id, "agent-error", { error: message });
@@ -687,7 +687,7 @@ function recordFailure(runningAgent: RunningAgent, error: unknown): void {
 	runningAgent.completedAt = Date.now();
 	runningAgent.error = message;
 	runningAgent.mainContextState = "separate";
-	runningAgent.pendingSquashMessage = undefined;
+	runningAgent.pendingSquashMessage = runningAgent.lastAnswer?.message;
 	// A cut-off answer is real text that "continue" builds on; anything else said during a failed try is no answer.
 	if (lastRequest(runningAgent.conversationMessages)?.stopReason !== "length")
 		runningAgent.conversationMessages.push(failedTryMarker());
@@ -859,6 +859,7 @@ async function runTurnsUntilFailure(
 			return;
 		}
 		runningAgent.pendingSquashMessage = resultMessage;
+		runningAgent.lastAnswer = { message: resultMessage, messageCount: runningAgent.conversationMessages.length };
 		if (isShuttingDown()) return;
 		runningAgent.status = "idle";
 		logSteering(runningAgent.id, "agent-idle", { turnCount: runningAgent.turnCount });
