@@ -412,7 +412,7 @@ describe("every way a run can end", () => {
 	/** Press s or r on a failed chat whose first answer was good: that turn goes in, and nothing of the failed try. */
 	const bringsInTheFirstTurn = async (main: MainSession, key: string, error: string, toolResults: string[] = []) => {
 		main.press("\x1b[B");
-		expect(main.rows()).toContain("s squash · r rebase");
+		expect(main.rows()).toContain(key === "s" ? "s squash" : "s squash · r rebase");
 		main.press(key);
 		if (key === "s") {
 			await mainGotIt();
@@ -475,11 +475,7 @@ describe("every way a run can end", () => {
 				await until(() => main.rows().includes("All fine"), "the answer");
 				main.press("\x1b[B", "s");
 				await mainGotIt();
-				const text = squashedText(main);
-				expect(text).toContain("All fine");
-				if (!kept) expect(text).not.toMatch(FAILURE_WORDS);
-				// Pi's own compaction leaves an attached chat with a summary instead of its first messages.
-				if (!compacted) expect(text).toBe(squashOf(["user", "audit the parser"], ...keptTurn, ["user", "go on"], ["assistant", "All fine"]));
+				expect(squashedText(main)).toBe(squashOf(["user", "audit the parser"], ...keptTurn, ["user", "go on"], ["assistant", "All fine"]));
 			}, { settings });
 		});
 
@@ -495,8 +491,8 @@ describe("every way a run can end", () => {
 						const main = attached ? await closeAndAttach(first, reopen) : first;
 						await failed(main, error);
 						expect(mainContext(main), "Nothing goes in before the user asks").toEqual(before);
-						// Pi's own compaction leaves an attached chat with a summary instead of its first answer.
-						if (attached && compacted) return;
+						// Once Pi compacted an attached chat, Side can't tell which main context it started from, so r stays off.
+						if (attached && compacted && key === "r") return;
 						await bringsInTheFirstTurn(main, key, error!);
 					}, { settings });
 				});
@@ -528,6 +524,48 @@ describe("every way a run can end", () => {
 				});
 			});
 		}
+
+	for (const key of ["s", "r"])
+		for (const attached of [false, true])
+			test(`a cut-off answer, then the rest after "continue": ${key} brings in both halves${attached ? ", also once attached" : ""}`, async () => {
+				await withMain([{ text: "First half", length: "early" }, { text: "Second half" }], async (first, reopen) => {
+					await first.session.prompt("/side -m side audit the parser");
+					await failed(first, CUT_OFF);
+					await first.steer("continue");
+					await until(() => first.rows().includes("Second half"), "the second half");
+					const main = attached ? await closeAndAttach(first, reopen) : first;
+					main.press("\x1b[B", key);
+					if (key === "s") {
+						await mainGotIt();
+						expect(squashedText(main)).toBe(
+							squashOf(["user", "audit the parser"], ["assistant", "First half"], ["user", "continue"], ["assistant", "Second half"]),
+						);
+						return;
+					}
+					const texts = SessionManager.open(main.switchedTo[0]!).buildSessionContext().messages.map((message) => JSON.stringify(message));
+					expect(texts.filter((text) => /First half|Second half/.test(text))).toHaveLength(2);
+				});
+			});
+
+	test("a chat that Pi compacted, then attached: s brings in every message, and the chat shows its whole conversation", async () => {
+		await withMain([{ text: "The parser is fine" }, { error: TOO_LONG }, ...SUMMARIES, { text: "The lexer is fine" }], async (first, reopen) => {
+			await first.session.prompt("/side -m side audit the parser");
+			await until(() => first.rows().includes("The parser is fine"), "the first answer");
+			await first.steer("and the lexer?");
+			await until(() => first.rows().includes("The lexer is fine"), "the second answer");
+			const main = await closeAndAttach(first, reopen);
+			main.press("\x1b[B");
+			expect(main.rows()).not.toContain("r rebase");
+			main.press("\r");
+			await Bun.sleep(0);
+			expect(main.overlay()).toContain("The parser is fine");
+			main.press("\x1b");
+			await Bun.sleep(0);
+			main.press("s");
+			await mainGotIt();
+			expect(squashedText(main)).toBe(squashOf(...firstTurn, ["user", "and the lexer?"], ["assistant", "The lexer is fine"]));
+		}, { settings: COMPACTS });
+	});
 
 	test("a message that Pi refuses after a good answer: s brings in that answer, and still does once the chat goes on", async () => {
 		process.env.SIDE_TEST_LOGIN = "local-test-only";

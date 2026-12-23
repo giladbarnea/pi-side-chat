@@ -140,7 +140,8 @@ export function buildAttachedAgent(
 	const boundary = taskRefused
 		? { base: contextMessages, conversation: [], task: record.task }
 		: splitAtDispatchBoundary(contextMessages);
-	const conversationMessages = structuredClone(boundary?.conversation ?? contextMessages);
+	// The whole conversation, as a live chat keeps it, also once Pi compacted it for the model.
+	const conversationMessages = structuredClone(taskRefused ? [] : (recordedBoundary?.conversation ?? contextMessages));
 	const firstUserMessage = contextMessages.find((message) => message.role === "user");
 	const request = taskRefused ? undefined : lastRequest(recordedBoundary?.conversation ?? recordedMessages);
 	// An aborted request is an interrupted chat, not a failed one.
