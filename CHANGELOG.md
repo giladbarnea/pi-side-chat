@@ -2,7 +2,7 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
-## Unreleased
+## 0.0.33
 
 - Breaking: Side now needs Pi 1.10 or newer.
 - You can continue a side chat that failed: open it, press Enter and send a message. The failure never reaches the main agent, not even with `-s`.
