@@ -164,7 +164,7 @@ async function withMain(
 	const directory = mkdtempSync(join(tmpdir(), "pi-side-failed-chat-"));
 	const models = join(directory, "models.ts");
 	writeFileSync(models, MODELS_SOURCE);
-	script.answers = answers;
+	script.answers = [...answers];
 	script.mainRequests = [];
 	try {
 		await withTemporaryAgentDir((cwd) =>
@@ -220,8 +220,11 @@ function squashedText(main: MainSession): string {
 /** The main session as a rebase left it in its file: what the main agent reads, and nothing about a failure anywhere. */
 function rebasedTexts(main: MainSession): string[] {
 	const file = SessionManager.open(main.switchedTo[0]!);
-	expect(JSON.stringify(file.getEntries())).not.toMatch(/ENOTFOUND|Half an ans|terminated|too long|overloaded|errorMessage/);
+	expect(JSON.stringify(file.getEntries())).not.toMatch(
+		/ENOTFOUND|Half an ans|First half|terminated|too long|overloaded|errorMessage/,
+	);
 	return file.buildSessionContext().messages.filter((message) => message.role !== "system").map((message) => {
+		if (message.role === "compactionSummary") return "(summary)";
 		const content = (message as { content: string | Array<{ text: string }> }).content;
 		return typeof content === "string" ? content : content[0]!.text;
 	});
@@ -499,6 +502,18 @@ describe("every way a run can end", () => {
 				await mainGotIt();
 				expect(squashedText(main)).toBe(squashOf(["user", "audit the lexer"], ["assistant", "The lexer is fine"]));
 				expect(main.rows()).toMatch(/✓ \/side.*completed/);
+			}, { settings });
+		});
+
+	for (const [name, { answers, settings }] of Object.entries(SUCCESSES))
+		test(`${name}: r brings in the conversation without the tries that Pi itself repeated`, async () => {
+			await withMain(answers, async (main) => {
+				await main.session.prompt("/side -m side audit the lexer");
+				await until(() => main.rows().includes("The lexer is fine"), "the answer");
+				main.press("\x1b[B", "r");
+				const before = settings === COMPACTS ? ["(summary)"] : ["hello main", "main answer"];
+				const after = answers.some((answer) => answer.toolCall) ? ["done"] : [];
+				expect(rebasedTexts(main)).toEqual([...before, "audit the lexer", "The lexer is fine", ...after]);
 			}, { settings });
 		});
 

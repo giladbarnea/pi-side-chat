@@ -1014,6 +1014,11 @@ export function subscribeToChildSession(
 	return session.subscribe((event: AgentSessionEvent) => {
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
 			// Compaction never emits message events; capture it here or the rebase stream misses it.
+			// Pi repeats the request that was too long or cut off, and leaves the first try out of its context.
+			if (event.willRetry) {
+				const repeated = lastRequest(runningAgent.conversationMessages);
+				runningAgent.conversationMessages = runningAgent.conversationMessages.filter((message) => message !== repeated);
+			}
 			// At this instant the live context is exactly [summary, kept tail], so the tail is countable.
 			// A rebase leaves failed requests out, so they don't count.
 			const keptTailCount = session.agent.state.messages.slice(1).filter((message) => !isFailedRequest(message)).length;
