@@ -112,6 +112,7 @@ async function createHarness(
 	const widget = {
 		update: () => { if (agent.status === "idle") idle.resolve(); },
 		addCompleted: () => undefined,
+		addFailed: () => undefined,
 	} as unknown as UserAgentWidget;
 	const pi = { sendMessage: (message: AgentResultMessage) => deliveries.push(message) } as unknown as ExtensionAPI;
 	const unsubscribe = subscribeToChildSession(session, agent, widget);
@@ -123,7 +124,7 @@ async function createHarness(
 		shutDown() { shuttingDown = true; },
 		start() {
 			agent.finished = runChildTurns(pi, () => shuttingDown, agent.task, session, agent, widget)
-				.catch((error: unknown) => reportAgentFailure(pi, () => shuttingDown, agent, widget, error));
+				.catch((error: unknown) => reportAgentFailure(agent, widget, error));
 			return Promise.race([agent.finished, idle.promise]);
 		},
 		async dispose() {
@@ -247,8 +248,8 @@ test("a non-cancelled error is not mistaken for successful settlement", async ()
 	try {
 		await harness.start();
 		expect(harness.settlements).toEqual([false]);
-		expect(harness.deliveries).toHaveLength(1);
-		expect(harness.deliveries[0]?.details).toMatchObject({ ok: false, error: "Invalid request" });
+		expect(harness.agent.error).toBe("Invalid request");
+		expect(harness.deliveries, "A failure is never delivered to the main agent").toEqual([]);
 	} finally {
 		await harness.dispose();
 	}
@@ -328,7 +329,7 @@ test.each([false, true])("a chat that lost its connection takes a steering messa
 			harness.session.messages.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content)),
 			"The steered chat must continue the same conversation",
 		).toEqual(["do the task", "still offline", "back online"].map((text) => JSON.stringify([{ type: "text", text }])));
-		expect(harness.deliveries.map((message) => message.details.ok)).toEqual(squash ? [false, false, true] : []);
+		expect(harness.deliveries.map((message) => message.details.ok)).toEqual(squash ? [true] : []);
 	} finally {
 		viewer.dispose();
 		await harness.dispose();

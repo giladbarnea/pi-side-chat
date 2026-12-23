@@ -1325,6 +1325,8 @@ describe("subscribeToChildSession — capturing a live child compaction", () => 
 					messages: [
 						{ role: "compactionSummary", summary: "child summary", tokensBefore: 90_000 },
 						{ role: "user", content: "kept ask" },
+						// A rebase leaves this failed request out, so the count must too.
+						{ role: "assistant", content: [], stopReason: "error", errorMessage: "overloaded" },
 						{ role: "assistant", content: [{ type: "text", text: "kept answer" }] },
 					],
 				},

@@ -31,9 +31,9 @@ import type {
 import {
 	ATTACHED_ENTRY_TYPE,
 	DISPATCH_ENTRY_TYPE,
-	errorMessage,
 	formatModel,
 	formatModelLabel,
+	isFailedRequest,
 	logSteering,
 } from "./shared.js";
 import { buildAgentResultMessage, reportCommandError } from "./transcript.js";
@@ -132,6 +132,10 @@ export function buildAttachedAgent(
 		(message): message is Extract<AgentMessage, { role: "assistant" }> =>
 			message.role === "assistant",
 	);
+	const failure =
+		lastAssistantMessage && isFailedRequest(lastAssistantMessage)
+			? (lastAssistantMessage.errorMessage ?? "Side chat error")
+			: undefined;
 	const responseText = lastAssistantMessage ? assistantText(lastAssistantMessage).trim() : "";
 	const now = Date.now();
 	const agent: RunningAgent = {
@@ -164,14 +168,11 @@ export function buildAttachedAgent(
 		turnCount: 0,
 		responseText,
 		conversationMessages,
+		error: failure,
 		finished: Promise.resolve(),
 	};
-	if (responseText)
-		agent.pendingSquashMessage = buildAgentResultMessage(
-			agent,
-			{ ok: true, response: responseText },
-			{ display: false },
-		);
+	if (responseText && failure === undefined)
+		agent.pendingSquashMessage = buildAgentResultMessage(agent, { display: false });
 	return agent;
 }
 
@@ -198,7 +199,7 @@ export async function runAttachedTurns(
 		if (instruction !== undefined)
 			await runChildTurns(pi, isShuttingDown, instruction, session, runningAgent, widget);
 	} catch (error) {
-		reportAgentFailure(pi, isShuttingDown, runningAgent, widget, error);
+		reportAgentFailure(runningAgent, widget, error);
 	} finally {
 		unsubscribe?.();
 		logSteering(runningAgent.id, "session-shutdown", { streaming: session.isStreaming });
@@ -218,7 +219,7 @@ export async function handleAttachCommand(
 	try {
 		await attachUserAgent(pi, runningAgents, widget, isShuttingDown, nextAgentNumber, args, ctx);
 	} catch (error) {
-		reportCommandError(pi, "side-attach", args, ctx, errorMessage(error));
+		reportCommandError(ctx, error);
 	}
 }
 

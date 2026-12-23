@@ -111,9 +111,14 @@ export class UserAgentWidget {
 		options: { squashable: boolean },
 	): void {
 		this.snapshot(agent, {
-			ok: resultMessage.details.ok,
+			ok: true,
 			pendingSquashMessage: options.squashable ? resultMessage : undefined,
 		});
+	}
+
+	/** The row for an agent whose failure left no session to continue: it shows the error, and nothing squashes. */
+	addFailed(agent: RunningAgent): void {
+		this.snapshot(agent, { ok: false });
 	}
 
 	/** The row for an agent dispatched straight into a herdr or tmux pane: nothing ran here, so nothing squashes. */

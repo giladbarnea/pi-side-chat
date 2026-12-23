@@ -142,28 +142,4 @@ describe("extension registration", () => {
 
 		expect(commands.sort()).toEqual(["side", "side-attach"]);
 	});
-
-	test("a /side usage error reaches the main agent as a card naming /side, inside the kept user_agent_error tag", async () => {
-		const { default: userAgent } = await import("../index.ts");
-		type Handler = (args: string, ctx: unknown) => Promise<void>;
-		const handlers = new Map<string, Handler>();
-		const sent: Array<{ customType: string; content: string }> = [];
-		const pi = {
-			registerCommand: (name: string, options: { handler: Handler }) => handlers.set(name, options.handler),
-			registerMessageRenderer: () => undefined,
-			registerEntryRenderer: () => undefined,
-			on: () => undefined,
-			getAllTools: () => [],
-			getCommands: () => [],
-			sendMessage: (message: { customType: string; content: string }) => sent.push(message),
-			appendEntry: () => undefined,
-		} as never;
-		userAgent(pi);
-
-		await handlers.get("side")?.("-m", { hasUI: false });
-
-		expect(sent).toHaveLength(1);
-		expect(sent[0]?.customType).toBe("pi-user-agents");
-		expect(sent[0]?.content).toContain('<user_agent_error command="/side">');
-	});
 });

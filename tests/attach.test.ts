@@ -450,7 +450,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		expect(agent.status).toBe("idle");
 		expect(agent.error).toBe("provider exploded");
 		expect(agent.resume, "Expected the failed chat to wait for another message").toBeFunction();
-		expect(agent.pendingSquashMessage?.details.ok).toBe(false);
+		expect(agent.pendingSquashMessage, "Expected no error to squash").toBeUndefined();
 		expect(completed).toEqual([]);
 		expect(entries, "Expected no transcript error card").toEqual([]);
 
@@ -471,7 +471,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		} as unknown as FakeSession;
 		const agent = attachedAgent(session);
 		const entries: unknown[] = [];
-		const completed: AgentResultMessage[] = [];
+		const failed: RunningAgent[] = [];
 
 		const lifecycle = runAttachedTurns(
 			{
@@ -483,8 +483,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 			agent,
 			{
 				update: () => undefined,
-				addCompleted: (_agent: RunningAgent, message: AgentResultMessage) =>
-					completed.push(message),
+				addFailed: (failedAgent: RunningAgent) => failed.push(failedAgent),
 			} as never,
 		);
 		const outcome = await Promise.race([
@@ -497,7 +496,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		);
 		expect(agent.status).toBe("error");
 		expect(agent.error).toBe("extension bind exploded");
-		expect(completed).toHaveLength(1);
+		expect(failed).toEqual([agent]);
 		expect(entries, "Expected no transcript error card").toEqual([]);
 	});
 });

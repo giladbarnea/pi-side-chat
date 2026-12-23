@@ -1,7 +1,6 @@
 import { type Component, Text } from "@earendil-works/pi-tui";
 import type {
 	AgentCommandDetails,
-	AgentCommandName,
 	AgentEntryData,
 	AgentMessage,
 	AgentResultMessage,
@@ -16,7 +15,9 @@ import {
 	ATTACHED_ENTRY_TYPE,
 	contextLabel,
 	DETACHED_ENTRY_TYPE,
+	errorMessage,
 	escapeAttribute,
+	isFailedRequest,
 	mainContextLabel,
 	MESSAGE_TYPE,
 	REBASED_ENTRY_TYPE,
@@ -24,30 +25,10 @@ import {
 import { GLYPHS } from "./tool-render/constants.js";
 import { toolLabel } from "./tool-render/theme.js";
 
-export function reportCommandError(
-	pi: ExtensionAPI,
-	command: AgentCommandName,
-	args: string,
-	ctx: ExtensionCommandContext,
-	message: string,
-): void {
-	if (ctx.hasUI) {
-		ctx.ui.notify(message, "error");
-		return;
-	}
-	pi.sendMessage<AgentCommandDetails>({
-		customType: MESSAGE_TYPE,
-		content: formatCommandErrorMessage(command, args, message),
-		display: true,
-		details: {
-			command,
-			model: "",
-			modelLabel: "",
-			task: args.trim(),
-			ok: false,
-			error: message,
-		},
-	});
+/** Show the user why a command failed, outside the main agent's context. Without a UI, Pi prints the thrown error to stderr. */
+export function reportCommandError(ctx: ExtensionCommandContext, error: unknown): void {
+	if (!ctx.hasUI) throw error;
+	ctx.ui.notify(errorMessage(error), "error");
 }
 
 /**
@@ -61,10 +42,9 @@ export function selectSquashedMessages(messages: readonly AgentMessage[]): Squas
 	const selected: SquashedMessage[] = [];
 	let latestAssistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
 	for (const message of messages) {
-		if (message.role === "assistant" && roleMessageText(message).trim()) {
-			latestAssistant = message;
-			continue;
-		}
+		// A failed request leaves its turn without an answer, so nothing partial passes for one.
+		if (isFailedRequest(message)) latestAssistant = undefined;
+		else if (message.role === "assistant" && roleMessageText(message).trim()) latestAssistant = message;
 		if (message.role !== "user") continue;
 		if (latestAssistant) selected.push(latestAssistant);
 		latestAssistant = undefined;
@@ -74,7 +54,7 @@ export function selectSquashedMessages(messages: readonly AgentMessage[]): Squas
 	return selected;
 }
 
-export function buildMessageDetails(agent: RunningAgent, ok: boolean): AgentCommandDetails {
+export function buildMessageDetails(agent: RunningAgent): AgentCommandDetails {
 	return {
 		agentId: agent.id,
 		command: agent.command,
@@ -83,28 +63,24 @@ export function buildMessageDetails(agent: RunningAgent, ok: boolean): AgentComm
 		model: agent.model,
 		modelLabel: agent.modelLabel,
 		task: agent.task,
-		ok,
+		ok: true,
 		durationMs: (agent.completedAt ?? Date.now()) - agent.turnStartedAt,
 		toolUses: agent.toolUses,
 		turnCount: agent.turnCount,
-		responseText: ok ? agent.responseText : undefined,
-		error: ok ? undefined : agent.error,
+		responseText: agent.responseText,
 	};
 }
 
 /** Build the canonical parent-session message used by immediate and late result delivery. */
 export function buildAgentResultMessage(
 	agent: RunningAgent,
-	outcome: { ok: true; response: string } | { ok: false; error: string },
 	options: { display: boolean },
 ): AgentResultMessage {
 	return {
 		customType: MESSAGE_TYPE,
-		content: outcome.ok
-			? formatResultMessage(agent)
-			: formatErrorMessage(agent, outcome.error),
+		content: formatResultMessage(agent),
 		display: options.display,
-		details: buildMessageDetails(agent, outcome.ok),
+		details: buildMessageDetails(agent),
 	};
 }
 
@@ -138,44 +114,6 @@ function roleMessageText(message: SquashedMessage): string {
 	return message.content
 		.flatMap((part) => (part.type === "text" ? [part.text] : []))
 		.join("\n");
-}
-
-export function formatErrorMessage(agent: RunningAgent, message: string): string {
-	return [
-		`<user_agent_error command="/${agent.command}" model="${escapeAttribute(agent.model)}" inherited_context="${agent.inheritedContext}">`,
-		...invocationLines(agent),
-		"<task>",
-		agent.task,
-		"</task>",
-		"<error>",
-		message,
-		"</error>",
-		"<duration_ms>",
-		String((agent.completedAt ?? Date.now()) - agent.turnStartedAt),
-		"</duration_ms>",
-		"</user_agent_error>",
-	].join("\n");
-}
-
-function invocationLines(agent: RunningAgent): string[] {
-	return ["<user_invocation>", agent.invocation, "</user_invocation>"];
-}
-
-export function formatCommandErrorMessage(
-	command: AgentCommandName,
-	args: string,
-	message: string,
-): string {
-	return [
-		`<user_agent_error command="/${command}">`,
-		"<task>",
-		args.trim(),
-		"</task>",
-		"<error>",
-		message,
-		"</error>",
-		"</user_agent_error>",
-	].join("\n");
 }
 
 export function formatStartNotification(agent: RunningAgent): string {

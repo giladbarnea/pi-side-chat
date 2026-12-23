@@ -116,6 +116,16 @@ export type ChildCompactionMessage = Extract<AgentMessage, { role: "compactionSu
 	keptTailCount?: number;
 };
 
+/**
+ * Whether a message is a model request that failed, perhaps after part of an answer. Pi keeps these
+ * in its history but never sends them to a model.
+ *
+ * @example isFailedRequest({ role: "user", content: "hello", timestamp: 0 }) // false
+ */
+export function isFailedRequest(message: AgentMessage): boolean {
+	return message.role === "assistant" && message.stopReason === "error";
+}
+
 export type AgentResultMessage = {
 	customType: string;
 	content: string;

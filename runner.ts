@@ -51,6 +51,7 @@ import {
 	errorMessage,
 	formatModel,
 	formatModelLabel,
+	isFailedRequest,
 	logSteering,
 	REBASED_ENTRY_TYPE,
 	usesRichToolRenderer,
@@ -88,7 +89,7 @@ export async function handleAgentCommand(
 			ctx,
 		);
 	} catch (error) {
-		reportCommandError(pi, command, args, ctx, errorMessage(error));
+		reportCommandError(ctx, error);
 	}
 }
 
@@ -348,7 +349,11 @@ export function createRebaseDelivery(
 			// A replayed compaction's kept tail may reach back into main's existing context.
 			const priorContextEntryIds = sessionManager
 				.buildContextEntries()
-				.flatMap((entry) => sessionEntryToContextMessages(entry).map(() => entry.id));
+				.flatMap((entry) =>
+					sessionEntryToContextMessages(entry)
+						.filter((message) => !isFailedRequest(message))
+						.map(() => entry.id),
+				);
 			persistMessages(sessionManager, messages, priorContextEntryIds);
 			pi.appendEntry<RebasedEntryData>(REBASED_ENTRY_TYPE, {
 				sessionId: agent.sessionId,
@@ -656,7 +661,7 @@ async function runAgentLifecycle(
 			: DISPATCH_PREAMBLE;
 		await runChildTurns(pi, isShuttingDown, preamble + task, session, runningAgent, widget);
 	} catch (error) {
-		reportAgentFailure(pi, isShuttingDown, runningAgent, widget, error);
+		reportAgentFailure(runningAgent, widget, error);
 	} finally {
 		unsubscribe?.();
 		if (session) {
@@ -666,13 +671,8 @@ async function runAgentLifecycle(
 	}
 }
 
-/**
- * Record a failure that ended the child session's lifecycle in the widget, and deliver it only
- * when squash was requested. A failed turn does not end it: see parkFailedTurn.
- */
+/** Show a failure that ended the child session's lifecycle. A failed turn does not end it: see parkFailedTurn. */
 export function reportAgentFailure(
-	pi: ExtensionAPI,
-	isShuttingDown: () => boolean,
 	runningAgent: RunningAgent,
 	widget: UserAgentWidget,
 	error: unknown,
@@ -681,31 +681,26 @@ export function reportAgentFailure(
 		logSteering(runningAgent.id, "agent-aborted");
 		return;
 	}
-	const resultMessage = recordFailure(runningAgent, error);
-	if (runningAgent.notifyMainAgent && isShuttingDown()) {
-		runningAgent.mainContextState = "separate";
-		return;
-	}
-	widget.addCompleted(runningAgent, resultMessage, { squashable: !runningAgent.notifyMainAgent });
-	if (postUserAgentResult(pi, isShuttingDown, runningAgent.notifyMainAgent, resultMessage))
-		runningAgent.status = "posted";
+	recordFailure(runningAgent, error);
+	widget.addFailed(runningAgent);
 }
 
-function recordFailure(runningAgent: RunningAgent, error: unknown): AgentResultMessage {
+/** A failure is the user's concern: the row and the overlay show it, and nothing is left to squash or rebase. */
+function recordFailure(runningAgent: RunningAgent, error: unknown): void {
 	const message = errorMessage(error);
 	logSteering(runningAgent.id, "agent-error", { error: message });
 	runningAgent.status = "error";
 	runningAgent.completedAt = Date.now();
 	runningAgent.error = message;
-	return buildAgentResultMessage(runningAgent, { ok: false, error: message }, { display: false });
+	runningAgent.mainContextState = "separate";
+	runningAgent.pendingSquashMessage = undefined;
 }
 
 /**
  * Record a failed turn and park its agent, which stays steerable because its session is intact.
- * Resolves like waitForInstruction. A squash agent delivers the error now, and its next result later.
+ * Resolves like waitForInstruction.
  */
 async function parkFailedTurn(
-	pi: ExtensionAPI,
 	isShuttingDown: () => boolean,
 	runningAgent: RunningAgent,
 	widget: UserAgentWidget,
@@ -715,12 +710,10 @@ async function parkFailedTurn(
 		logSteering(runningAgent.id, "agent-aborted");
 		return undefined;
 	}
-	const resultMessage = recordFailure(runningAgent, error);
+	recordFailure(runningAgent, error);
 	if (isShuttingDown()) return undefined;
 	runningAgent.interruptRequested = false;
-	runningAgent.pendingSquashMessage = runningAgent.notifyMainAgent ? undefined : resultMessage;
 	runningAgent.status = "idle";
-	postUserAgentResult(pi, isShuttingDown, runningAgent.notifyMainAgent, resultMessage);
 	widget.update();
 	return waitForInstruction(runningAgent, widget);
 }
@@ -791,7 +784,7 @@ export async function runChildTurns(
 		try {
 			return await runTurnsUntilFailure(pi, isShuttingDown, instruction, session, runningAgent, widget);
 		} catch (error) {
-			instruction = await parkFailedTurn(pi, isShuttingDown, runningAgent, widget, error);
+			instruction = await parkFailedTurn(isShuttingDown, runningAgent, widget, error);
 		}
 	}
 }
@@ -829,11 +822,7 @@ async function runTurnsUntilFailure(
 			runningAgent.status = "done-waiting-to-post";
 			runningAgent.completedAt = Date.now();
 			runningAgent.responseText = response;
-			const resultMessage = buildAgentResultMessage(
-				runningAgent,
-				{ ok: true, response },
-				{ display: false },
-			);
+			const resultMessage = buildAgentResultMessage(runningAgent, { display: false });
 			runningAgent.pendingSquashMessage = runningAgent.notifyMainAgent
 				? undefined
 				: resultMessage;
@@ -855,11 +844,7 @@ async function runTurnsUntilFailure(
 		runningAgent.status = "done-waiting-to-post";
 		runningAgent.completedAt = Date.now();
 		runningAgent.responseText = response;
-		const resultMessage = buildAgentResultMessage(
-			runningAgent,
-			{ ok: true, response },
-			{ display: false },
-		);
+		const resultMessage = buildAgentResultMessage(runningAgent, { display: false });
 		if (runningAgent.notifyMainAgent) {
 			if (isShuttingDown()) {
 				runningAgent.mainContextState = "separate";
@@ -1027,7 +1012,8 @@ export function subscribeToChildSession(
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
 			// Compaction never emits message events; capture it here or the rebase stream misses it.
 			// At this instant the live context is exactly [summary, kept tail], so the tail is countable.
-			const keptTailCount = Math.max(0, session.agent.state.messages.length - 1);
+			// A rebase leaves failed requests out, so they don't count.
+			const keptTailCount = session.agent.state.messages.slice(1).filter((message) => !isFailedRequest(message)).length;
 			const compactionMessage: ChildCompactionMessage = {
 				role: "compactionSummary",
 				summary: event.result.summary,

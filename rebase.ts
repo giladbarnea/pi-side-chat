@@ -1,6 +1,6 @@
 import { buildSessionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage, ExtensionCommandContext } from "./shared.js";
-import { MESSAGE_TYPE } from "./shared.js";
+import { isFailedRequest, MESSAGE_TYPE } from "./shared.js";
 
 type MainSessionManager = ExtensionCommandContext["sessionManager"];
 
@@ -45,8 +45,8 @@ export function mainContextFingerprint(sessionManager: MainSessionManager): stri
  * as if the user prompted the main session directly. The child's history passes through
  * verbatim — compactions included, so main inherits the child's context boundary — except the
  * first user message, which carries the extension's internal background-process prefix and is
- * replaced by the plain task, and this extension's own custom messages, which are the one
- * trace of the side chat machinery.
+ * replaced by the plain task, this extension's own custom messages, which are the one trace of
+ * the side chat machinery, and failed requests, which are the user's concern.
  */
 export function selectRebaseMessages(
 	task: string,
@@ -56,6 +56,7 @@ export function selectRebaseMessages(
 	const selected: AgentMessage[] = [];
 	for (const message of messages) {
 		if (message.role === "custom" && message.customType === MESSAGE_TYPE) continue;
+		if (isFailedRequest(message)) continue;
 		if (message.role === "user" && firstUserMessage) {
 			firstUserMessage = false;
 			selected.push({ ...message, content: task });

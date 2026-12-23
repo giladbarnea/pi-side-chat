@@ -828,12 +828,9 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 			squashable: false,
 		});
 		const failedHarness = buildIdleHarness();
-		const failedMessage = failedHarness.agent.pendingSquashMessage;
-		if (!failedMessage) throw new Error("Idle harness did not provide a failed result");
 		failedHarness.agent.status = "posted";
 		failedHarness.agent.error = "child failed";
-		failedMessage.details.ok = false;
-		failedHarness.widget.addCompleted(failedHarness.agent, failedMessage, { squashable: false });
+		failedHarness.widget.addFailed(failedHarness.agent);
 		const header = (harness: IdleHarness) =>
 			harness.widgetComponent().render(120).find((line) => line.includes("/side")) ?? "";
 
@@ -851,7 +848,7 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 		);
 	});
 
-	test.each(["s", "h"])("a failed chat waiting for a message reads as failed, before and after %s ends it", async (key) => {
+	test("a failed chat waiting for a message reads as failed, before and after h moves it", async () => {
 		const copied: Array<string | undefined> = [];
 		const clipboard = spyOn(childProcess, "execFile").mockImplementation(
 			(() => ({ stdin: { end: (text?: string) => { copied.push(text); } } })) as unknown as typeof childProcess.execFile,
@@ -863,7 +860,7 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 			});
 			harness.agent.error = "fetch failed";
 			harness.agent.responseText = "partial answer";
-			harness.agent.pendingSquashMessage!.details.ok = false;
+			harness.agent.pendingSquashMessage = undefined;
 			const row = () => harness.widgetComponent().render(140).join("\n");
 
 			expect(row()).toMatch(/✗ Side chats[^]*✗ \/side.*failed[^]*Error: fetch failed/);
@@ -876,7 +873,7 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 			harness.sendWidgetKey("c");
 			expect(copied, "c must copy the error, from the overlay and from the row").toEqual(["fetch failed", "fetch failed"]);
 
-			harness.sendWidgetKey(key);
+			harness.sendWidgetKey("h");
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(harness.retireCalls()).toBe(1);
 			expect(row()).toMatch(/✗ Side chats[^]*Error: fetch failed/);
@@ -895,12 +892,9 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 			strikethrough: (text: string) => text,
 		} as unknown as Theme;
 		const harness = buildIdleHarness();
-		const failedMessage = harness.agent.pendingSquashMessage;
-		if (!failedMessage) throw new Error("Idle harness did not provide a failed result");
 		harness.agent.status = "posted";
 		harness.agent.error = "503 Service Unavailable";
-		failedMessage.details.ok = false;
-		harness.widget.addCompleted(harness.agent, failedMessage, { squashable: false });
+		harness.widget.addFailed(harness.agent);
 		let component: Component | undefined;
 		harness.widget.setUI({
 			onTerminalInput: () => () => undefined,
