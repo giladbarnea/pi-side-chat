@@ -17,7 +17,6 @@ import {
 	buildAgentResultMessage,
 	formatStartNotification,
 	registerUserAgentRenderer,
-	reportCommandError,
 	selectSquashedMessages,
 } from "../transcript.js";
 
@@ -30,7 +29,6 @@ function completedAgent(): RunningAgent {
 		model: "provider/model",
 		modelLabel: "model",
 		task: "review the migration",
-		invocation: "/side review the migration",
 		notifyMainAgent: false,
 		dispatchBaseFingerprint: "[]",
 		mainContextState: "separate",
@@ -63,6 +61,16 @@ function completedAgent(): RunningAgent {
 			},
 		} as unknown as NonNullable<RunningAgent["session"]>,
 		finished: Promise.resolve(),
+	};
+}
+
+/** A command error as releases through 0.0.32 left it in sessions without a UI. */
+function commandErrorMessage(task: string, error: string): AgentResultMessage {
+	return {
+		customType: MESSAGE_TYPE,
+		content: `<user_agent_error command="/side">${error}</user_agent_error>`,
+		display: true,
+		details: { command: "side", model: "", modelLabel: "", task, ok: false, error },
 	};
 }
 
@@ -100,6 +108,20 @@ describe("squashed conversation selection", () => {
 			[messages[0], messages[3], messages[4], messages[8], messages[9], messages[11]],
 			"Expected each user message followed by only the final assistant message in its interval",
 		);
+	});
+
+	test("a failed request leaves its user message without an answer, unless Pi's own retry got one", () => {
+		const user1 = { role: "user", content: "request 1" };
+		const user2 = { role: "user", content: "request 2" };
+		const working = { role: "assistant", content: [{ type: "text", text: "Let me look" }], stopReason: "toolUse" };
+		const cutOff = { role: "assistant", content: [{ type: "text", text: "Half an ans" }], stopReason: "error" };
+		const answer = { role: "assistant", content: [{ type: "text", text: "response" }], stopReason: "stop" };
+		const select = (messages: object[]) => selectSquashedMessages(messages as AgentMessage[]) as object[];
+
+		assert.deepEqual(select([user1, working, cutOff, user2, answer]), [user1, user2, answer]);
+		assert.deepEqual(select([user1, cutOff, answer, user2, cutOff]), [user1, answer, user2]);
+		const empty = { role: "assistant", content: [], stopReason: "stop" };
+		assert.deepEqual(select([user1, working, empty, user2, answer]), [user1, user2, answer], "An empty answer is a failed try too");
 	});
 
 	test("does not turn tool calls or thinking into assistant responses", () => {
@@ -160,11 +182,7 @@ describe("buildAgentResultMessage", () => {
 			agent: { state: { messages } },
 		} as unknown as NonNullable<RunningAgent["session"]>;
 
-		const message = buildAgentResultMessage(
-			agent,
-			{ ok: true, response: "Final rollback findings" },
-			{ display: false },
-		);
+		const message = buildAgentResultMessage(agent, { display: false });
 
 		assert.equal(
 			message.content,
@@ -210,11 +228,7 @@ describe("buildAgentResultMessage", () => {
 			},
 		} as unknown as NonNullable<RunningAgent["session"]>;
 
-		const message = buildAgentResultMessage(
-			agent,
-			{ ok: true, response: "Final response" },
-			{ display: false },
-		);
+		const message = buildAgentResultMessage(agent, { display: false });
 
 		assert.match(
 			message.content,
@@ -244,11 +258,7 @@ describe("buildAgentResultMessage", () => {
 			},
 		} as unknown as NonNullable<RunningAgent["session"]>;
 
-		const message = buildAgentResultMessage(
-			agent,
-			{ ok: true, response: "Final response" },
-			{ display: false },
-		);
+		const message = buildAgentResultMessage(agent, { display: false });
 
 		assert.match(
 			message.content,
@@ -259,9 +269,8 @@ describe("buildAgentResultMessage", () => {
 
 	test("builds one canonical payload whose visible and hidden forms differ only by display", () => {
 		const agent = completedAgent();
-		const outcome = { ok: true, response: agent.responseText } as const;
-		const visible = buildAgentResultMessage(agent, outcome, { display: true });
-		const hidden = buildAgentResultMessage(agent, outcome, { display: false });
+		const visible = buildAgentResultMessage(agent, { display: true });
+		const hidden = buildAgentResultMessage(agent, { display: false });
 
 		expect({ ...hidden, display: true }).toEqual(visible);
 		expect(hidden.content).toContain("  <user_message i=1>\n  review the migration\n  </user_message>");
@@ -291,17 +300,16 @@ describe("completed agent transcript cards stay hidden", () => {
 		registerUserAgentRenderer(pi);
 		const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 		const agent = completedAgent();
-		const message = buildAgentResultMessage(agent, { ok: true, response: agent.responseText }, { display: true });
-		const failedMessage = buildAgentResultMessage(agent, { ok: false, error: "Child failed" }, { display: true });
+		const message = buildAgentResultMessage(agent, { display: true });
+		// Releases through 0.0.32 also sent failures.
+		const failedMessage = { ...message, details: { ...message.details, ok: false, error: "Child failed" } };
 		for (const expanded of [false, true]) {
 			expect(renderMessage?.(message, { expanded }, theme)?.render(120)).toEqual([]);
 			expect(renderMessage?.(failedMessage, { expanded }, theme)?.render(120)).toEqual([]);
 			expect(renderEntry?.({ data: { content: message.content, details: message.details } }, { expanded }, theme)?.render(120)).toEqual([]);
 			expect(renderEntry?.({}, { expanded }, theme)?.render(120)).toEqual([]);
 		}
-		const errors: AgentResultMessage[] = [];
-		reportCommandError({ sendMessage: (error: AgentResultMessage) => errors.push(error) } as unknown as ExtensionAPI, "side", "-m", { hasUI: false } as never, "Usage: missing model");
-		expect(renderMessage?.(errors[0]!, { expanded: false }, theme)?.render(120).join("\n")).toContain("Usage: missing model");
+		expect(renderMessage?.(commandErrorMessage("-m", "Usage: missing model"), { expanded: false }, theme)?.render(120).join("\n")).toContain("Usage: missing model");
 	});
 });
 
@@ -316,9 +324,7 @@ describe("command error row", () => {
 			},
 			registerEntryRenderer: () => undefined,
 		} as unknown as ExtensionAPI);
-		const errors: AgentResultMessage[] = [];
-		reportCommandError({ sendMessage: (message: AgentResultMessage) => errors.push(message) } as unknown as ExtensionAPI, "side", "-h fix it", { hasUI: false } as never, error);
-		return renderMessage!(errors[0]!, { expanded }, taggingTheme).render(200).map((line) => line.trimEnd());
+		return renderMessage!(commandErrorMessage("-h fix it", error), { expanded }, taggingTheme).render(200).map((line) => line.trimEnd());
 	}
 	const header = " [error]● [/error][text]*/side*[/text][dim] · [/dim]";
 
@@ -486,27 +492,6 @@ describe("attached session entry", () => {
 			renderAttached?.({}, { expanded: false }, identityTheme),
 			"Expected an entry with no data to render nothing rather than a broken line",
 		).toBeUndefined();
-	});
-});
-
-describe("command error cards", () => {
-	test("carry no context label: a command error has no inherited-or-isolated notion", () => {
-		const sent: Array<{ details?: { inheritedContext?: boolean } }> = [];
-		const pi = {
-			sendMessage: (message: { details?: { inheritedContext?: boolean } }) => sent.push(message),
-		} as unknown as ExtensionAPI;
-		const headlessContext = { hasUI: false } as never;
-
-		reportCommandError(pi, "side-attach", "ffff", headlessContext, "No side chat session matches");
-		reportCommandError(pi, "side", "-m", headlessContext, "Usage");
-
-		expect(sent).toHaveLength(2);
-		for (const message of sent) {
-			expect(
-				message.details?.inheritedContext,
-				"Expected no isolated/inherited-context claim on an error card",
-			).toBeUndefined();
-		}
 	});
 });
 

@@ -9,6 +9,7 @@ import {
 	AgentViewer,
 	type AgentViewerAction,
 	type AgentViewerActions,
+	agentFailed,
 	describeActivity,
 	isLiveAgent,
 	isRunningAgent,
@@ -110,9 +111,14 @@ export class UserAgentWidget {
 		options: { squashable: boolean },
 	): void {
 		this.snapshot(agent, {
-			ok: resultMessage.details.ok,
+			ok: !agentFailed(agent),
 			pendingSquashMessage: options.squashable ? resultMessage : undefined,
 		});
+	}
+
+	/** The row for an agent whose failure left no session to continue: it shows the error, and nothing squashes. */
+	addFailed(agent: RunningAgent): void {
+		this.snapshot(agent, { ok: false });
 	}
 
 	/** The row for an agent dispatched straight into a herdr or tmux pane: nothing ran here, so nothing squashes. */
@@ -133,6 +139,7 @@ export class UserAgentWidget {
 			dispatchBaseFingerprint: agent.dispatchBaseFingerprint,
 			mainContextState: agent.mainContextState,
 			pendingSquashMessage: outcome.pendingSquashMessage,
+			lastAnswer: agent.lastAnswer,
 			ok: outcome.ok,
 			responseText: agent.responseText,
 			messages: structuredClone(transcriptMessages(agent)),
@@ -297,10 +304,9 @@ export class UserAgentWidget {
 			return { consume: true };
 		}
 		if (matchesKey(data, "c") && selected) {
-			const text =
-				isRunningAgent(selected.agent) || selected.agent.ok
-					? selected.agent.responseText
-					: (selected.agent.error ?? "");
+			const text = agentFailed(selected.agent)
+				? (selected.agent.error ?? "")
+				: selected.agent.responseText;
 			this.copyToClipboard(selected.agent.id, text, "response");
 			return { consume: true };
 		}
@@ -406,7 +412,7 @@ export class UserAgentWidget {
 		if (idleAgent) {
 			idleAgent.status = "posted";
 			this.retireRunning(idleAgent);
-			this.snapshot(idleAgent, { ok: true, pendingSquashMessage: idleAgent.pendingSquashMessage });
+			this.snapshot(idleAgent, { ok: !agentFailed(idleAgent), pendingSquashMessage: idleAgent.pendingSquashMessage });
 		}
 		// The lifecycle disposes the child session asynchronously; another Pi may open the file only after that.
 		await [...this.runningAgents].find((agent) => agent.id === agentId)?.finished;
@@ -601,10 +607,9 @@ export class UserAgentWidget {
 		for (const other of [...this.runningAgents]) if (other !== agent) this.closeRunning(other);
 		for (const other of [...this.completedAgents]) if (other !== agent) this.removeCompleted(other);
 		const message = agent.pendingSquashMessage;
-		this.rebaseDelivery.deliver(
-			agent,
-			selectRebaseMessages(agent.task, structuredClone(transcriptMessages(agent))),
-		);
+		// After a failed try, only the conversation up to the last good answer goes in.
+		const messages = transcriptMessages(agent).slice(0, agentFailed(agent) ? agent.lastAnswer?.messageCount : undefined);
+		this.rebaseDelivery.deliver(agent, selectRebaseMessages(agent.task, structuredClone(messages)));
 		agent.pendingSquashMessage = undefined;
 		agent.mainContextState = "rebased";
 		if (isRunningAgent(agent)) {
@@ -666,7 +671,7 @@ export class UserAgentWidget {
 		const anyRunning = entries.some(
 			(entry) => entry.kind === "running" && isLiveAgent(entry.agent),
 		);
-		const anyError = this.completedAgents.some((agent) => !agent.ok);
+		const anyError = entries.some((entry) => agentFailed(entry.agent));
 		const headingColor = anyRunning ? "accent" : anyError ? "error" : "success";
 		const headingGlyph = anyRunning ? "●" : anyError ? "✗" : "✓";
 		const lines = [
@@ -752,11 +757,13 @@ export class UserAgentWidget {
 			lines.push(...this.renderAgentEntry(entry.agent, connector, indent, selected, width, theme));
 		}
 
-		const hiddenCount = entries.length - (start + renderedEntries.length);
-		if (hiddenCount > 0) {
+		const hidden = entries.slice(start + renderedEntries.length);
+		if (hidden.length > 0) {
+			const failedCount = hidden.filter((entry) => agentFailed(entry.agent)).length;
+			const failed = failedCount > 0 ? `${theme.fg("dim", " · ")}${theme.fg("error", `✗ ${failedCount} failed`)}` : "";
 			lines.push(
 				truncateToWidth(
-					`${theme.fg("dim", "└─")} ${theme.fg("dim", `+${hiddenCount} more`)}`,
+					`${theme.fg("dim", "└─")} ${theme.fg("dim", `+${hidden.length} more`)}${failed}`,
 					width,
 				),
 			);
@@ -775,26 +782,26 @@ export class UserAgentWidget {
 		const running = isRunningAgent(agent);
 		const inFlight = isLiveAgent(agent);
 		const paneLabel = running ? undefined : agent.paneLabel;
-		const ok = running ? agent.error === undefined : agent.ok;
+		const ok = !agentFailed(agent);
 		const status = inFlight
 			? "running"
-			: running
-				? "idle"
-				: paneLabel
-					? paneLabel
-					: ok
-						? "completed"
-						: "failed";
+			: paneLabel
+				? paneLabel
+				: !ok
+					? "failed"
+					: running
+						? "idle"
+						: "completed";
 		const marker = selected ? theme.fg("accent", "⏺") : theme.fg("dim", "◯");
 		const icon = inFlight
 			? theme.fg("accent", SPINNER[this.frame % SPINNER.length])
-			: running
-				? theme.fg("muted", "◉")
-				: paneLabel
-					? theme.fg("muted", "⧉")
-					: ok
-						? theme.fg("success", "✓")
-						: theme.fg("error", "✗");
+			: paneLabel
+				? theme.fg("muted", "⧉")
+				: !ok
+					? theme.fg("error", "✗")
+					: running
+						? theme.fg("muted", "◉")
+						: theme.fg("success", "✓");
 		const parts = [agent.modelLabel, status];
 		if (inFlight) parts.push(contextLabel(agent.inheritedContext));
 		const mainContext = mainContextLabel(agent.mainContextState);

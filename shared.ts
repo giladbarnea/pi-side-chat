@@ -11,6 +11,7 @@ import type {
 export type { AgentSession, ExtensionAPI, ExtensionCommandContext };
 
 export type AgentMessage = ReturnType<typeof buildSessionContext>["messages"][number];
+export type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
 export type Model = NonNullable<ExtensionCommandContext["model"]>;
 export type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 export type Theme = ExtensionCommandContext["ui"]["theme"];
@@ -27,6 +28,7 @@ const RICH_TOOL_NAMES = new Set([
 	"team_add_teammates",
 	"team_update_teammates",
 	"team_remove_teammates",
+	"team_reload_teammates",
 	"team_send_message",
 	"send_main_message",
 	"team_status",
@@ -38,6 +40,7 @@ const RICH_TOOL_NAMES = new Set([
 	"schedule_wake",
 	"list_wakes",
 	"cancel_wakes",
+	"wake_when",
 	"keep_cache_warm",
 	"context_meter",
 	"context_outline",
@@ -116,12 +119,25 @@ export type ChildCompactionMessage = Extract<AgentMessage, { role: "compactionSu
 	keptTailCount?: number;
 };
 
+/**
+ * Whether a message is a model request that failed, perhaps after part of an answer. Pi keeps these
+ * in its history but never sends them to a model.
+ *
+ * @example isFailedRequest({ role: "user", content: "hello", timestamp: 0 }) // false
+ */
+export function isFailedRequest(message: AgentMessage): boolean {
+	return message.role === "assistant" && message.stopReason === "error";
+}
+
 export type AgentResultMessage = {
 	customType: string;
 	content: string;
 	display: boolean;
 	details: AgentCommandDetails;
 };
+
+/** The last complete answer of a side chat: its result message, and how many of the chat's messages it covers. */
+export type LastAnswer = { message: AgentResultMessage; messageCount: number };
 
 export type AgentCommandDetails = {
 	agentId?: string;
@@ -149,9 +165,7 @@ export type RunningAgent = {
 	model: string;
 	modelLabel: string;
 	task: string;
-	/** The slash command line as the user typed it, e.g. `/side -s fix the bug`. */
-	invocation: string;
-	/** -s/--squash: post invocation+result to the main agent and trigger its turn, instead of waiting quietly for the next user prompt. */
+	/** -s/--squash: post the result to the main agent and trigger its turn, instead of waiting quietly for the next user prompt. */
 	notifyMainAgent: boolean;
 	/** Fingerprint of the main context the child was dispatched from ("[]" for -i); the rebase fast-forward base. */
 	dispatchBaseFingerprint: string;
@@ -174,8 +188,12 @@ export type RunningAgent = {
 	latestFinalizedMessage?: AgentMessage;
 	error?: string;
 	session?: AgentSession;
-	/** Latest completed turn's result message, deliverable to the main agent via the overlay's squash action. */
+	/** Latest completed turn's result message, or the last answer's after a failed one, deliverable to the main agent via the overlay's squash action. */
 	pendingSquashMessage?: AgentResultMessage;
+	/** What s and r still bring in after a later try failed. */
+	lastAnswer?: LastAnswer;
+	/** An instruction Pi rejected before recording it; it goes again ahead of the next one. */
+	unsentInstruction?: string;
 	/** Starts another turn on an idle agent; assigned while the lifecycle loop awaits the next instruction. */
 	resume?: (instruction: string) => void;
 	/** Ends an idle agent's lifecycle without another turn; assigned alongside resume. */
@@ -198,6 +216,7 @@ export type CompletedAgent = {
 	dispatchBaseFingerprint: string;
 	mainContextState: MainContextState;
 	pendingSquashMessage?: AgentResultMessage;
+	lastAnswer?: LastAnswer;
 	ok: boolean;
 	responseText: string;
 	messages: AgentMessage[];
@@ -280,6 +299,15 @@ export class TimedConfirmation<Target> {
 
 // Persisted in session files under the extension's former name; renaming them would orphan existing sessions.
 export const MESSAGE_TYPE = "pi-user-agents";
+
+/**
+ * Side's own mark in a side chat's conversation: the try before it failed, so nothing said in it is an
+ * answer. It shows nowhere and is never delivered.
+ */
+export function failedTryMarker(): AgentMessage {
+	return { role: "custom", customType: MESSAGE_TYPE, content: "", display: false, timestamp: Date.now() };
+}
+
 export const DETACHED_ENTRY_TYPE = "pi-user-agents-detached";
 export const REBASED_ENTRY_TYPE = "pi-user-agents-rebased";
 export const ATTACHED_ENTRY_TYPE = "pi-user-agents-attached";

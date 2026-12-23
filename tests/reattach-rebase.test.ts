@@ -147,7 +147,6 @@ async function mainProcess(cwd: string, resumed?: SessionManager) {
 				() => ++agentNumber,
 				"side",
 				args,
-				`/side ${args}`,
 				ctx,
 			),
 		attach: (sessionId: string) =>

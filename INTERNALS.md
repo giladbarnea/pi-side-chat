@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-15T18-43
+last_updated: 2026-12-23T11-00
 ---
 
 # Internals
@@ -22,7 +22,17 @@ How a finished run reaches (or hides from) the main agent rests on two Pi SDK ch
 
 Default completion writes no entry or message to the parent session. The widget and agent overlay show the response. `-s` sends a hidden custom message with `{ triggerTurn: true }`, steered mid-turn or answered immediately.
 
-Immediate `-s` delivery and late `s` squash delivery share one canonical message builder and use `display: false`. Both paths preserve the selected conversation and `{ triggerTurn: true }` delivery. `transcript.ts` renders old completion entries and messages as zero lines, preventing Pi's fallback renderer from showing them. Command errors and detach, attach, and rebase breadcrumbs remain visible.
+Immediate `-s` delivery and late `s` squash delivery share one canonical message builder and use `display: false`. Both paths preserve the selected conversation and `{ triggerTurn: true }` delivery. `transcript.ts` renders old completion entries and messages as zero lines, preventing Pi's fallback renderer from showing them. Detach, attach, and rebase breadcrumbs remain visible.
+
+Errors never take the `sendMessage` channel. A command that cannot start shows its error with `ctx.ui.notify`; without a UI it throws, and Pi prints the error to stderr. The renderer for command-error messages stays for sessions written through 0.0.32.
+
+## Failed turns
+
+A turn that ends in an error, such as a lost connection after Pi's own retries, parks the agent like a finished turn: its child session is intact, so the next message continues the same conversation. The agent is `idle` with `error` set; its row and overlay read as failed until the next message clears the error. The user decides what to do about a failure, so the main agent never hears of one, with or without `-s`: `recordFailure` sends nothing. It sets `pendingSquashMessage` back to `lastAnswer`, the last complete answer before the failed tries, so `s` and `r` bring in the conversation up to that answer; with no answer yet, both are withheld. When a later turn succeeds, its result takes the usual path.
+
+`runFailure` in `runner.ts` alone decides whether a run succeeded, for a live chat and for an attached one: its last request must have ended by itself and with text. An answer cut off at the output limit counts as failed, as in Pi's own print mode. The last request comes from the chat's own messages (`conversationMessages`, or the session file's branch on attach), never from `session.agent.state.messages` or `buildSessionContext()`: Pi takes a request that it retries, or that was too long or cut off, out of those, so an older answer comes last there, perhaps one inherited from the main agent.
+
+What a failed try said is no answer. Failed requests (`isFailedRequest`: an assistant message with `stopReason: "error"`, perhaps holding part of an answer) stay out of both the squashed text and the rebased conversation; the user's own messages stay in. For tries that ended without an error, such as an empty answer after a tool call, `recordFailure` leaves a marker (`failedTryMarker`) in the conversation, and the squashed text skips what was said before it. The text of a cut-off answer stays in, because "continue" builds on it. A failed chat that is attached again comes back failed. If Pi had refused its task, the file holds only what the chat inherited; the task then goes ahead of the next message. The row is the user's sign: it stays under the editor, and the `+N more` line counts failed chats it hides. Pi can also reject a prompt before recording it, for example without a login. `promptChild` keeps that instruction and sends it ahead of the next message, so the chat still gets its task and the squashed record stays true. Only a failure outside a turn, such as one while creating the child session, ends the agent, because no usable session is left.
 
 ## Squashed message format
 
@@ -32,7 +42,7 @@ The squashed text starts with this sentence:
 
 A plain `<user_agent>` tag follows it. The tag contains only the model and inherited-context attributes. Its body contains numbered `<user_message>` and `<assistant_response>` tags, indented by two spaces. The first user message contains the original task without the extension's internal process prefix.
 
-One selection rule builds the body. It keeps every user message. Before each next user message, it keeps only the latest assistant response. It applies the same rule after the final user message. Tool calls, thinking, tool results, and other message roles stay out.
+One selection rule builds the body. It keeps every user message. Before each next user message, it keeps only the latest assistant response. It applies the same rule after the final user message. A failed try has no response, except the text of a cut-off answer. Tool calls, thinking, tool results, and other message roles stay out.
 
 ## Rebase
 
@@ -44,11 +54,11 @@ One selection rule builds the body. It keeps every user message. Before each nex
 
 Delivery therefore appends the processed messages through the session manager (`ctx.sessionManager` is typed `ReadonlySessionManager`, but the runtime object is the writable `SessionManager` — one cast), drops a persisted `pi-user-agents-rebased` breadcrumb entry naming the child session, and calls `ctx.switchSession(<current session file>)`. Not `ctx.reload()` — that one reloads extensions and resources only and never re-reads the session file.
 
-Message processing (`selectRebaseMessages`) keeps the child's history verbatim, with two exceptions: the first user message becomes the plain task (dropping the internal background-process prefix), and this extension's own custom messages (`pi-user-agents`) are dropped — they are the one trace of the user-agents machinery. Everything else the child saw passes through, other extensions' custom messages included.
+Message processing (`selectRebaseMessages`) keeps the child's history verbatim, with three exceptions: the first user message becomes the plain task (dropping the internal background-process prefix), this extension's own custom messages (`pi-user-agents`) are dropped — they are the one trace of the user-agents machinery — and so are failed requests, which Pi never sends to a model anyway. Everything else the child saw passes through, other extensions' custom messages included.
 
 A child compaction passes through deliberately and lands as a real `compaction` entry mid-file. `buildContextEntries` treats the latest compaction on the path as the context boundary, so after the switch main's LLM context is exactly the child's live context — summary, kept tail, then everything after — while the transcript keeps the full history. Dropping it would instead graft an over-window context onto main and force a fresh, lossy auto-compaction.
 
-Two mechanics make that exact. First, a live compaction emits no message event — only `compaction_end` — so the child subscription captures it there as a synthetic `compactionSummary` message, or the append-only conversation would never contain it. Second, the kept-tail boundary (`firstKeptEntryId`) is a child-session entry id that means nothing in the main session's file; but at `compaction_end` the child's live context is exactly `[summary, kept tail]`, so the capture records `keptTailCount`, and the rebase replay counts back that many context messages to pass the main-session id of the message that starts the tail. The tail may reach past the replayed messages into main's pre-existing context — a child that inherits a nearly full context compacts early — so the delivery prepends main's own per-message entry ids to the count.
+Two mechanics make that exact. First, a live compaction emits no message event — only `compaction_end` — so the child subscription captures it there as a synthetic `compactionSummary` message, or the append-only conversation would never contain it. Second, the kept-tail boundary (`firstKeptEntryId`) is a child-session entry id that means nothing in the main session's file; but at `compaction_end` the child's live context is exactly `[summary, kept tail]`, so the capture records `keptTailCount`, and the rebase replay counts back that many context messages to pass the main-session id of the message that starts the tail. The tail may reach past the replayed messages into main's pre-existing context — a child that inherits a nearly full context compacts early — so the delivery prepends main's own per-message entry ids to the count. Failed requests are left out on both sides of that count, and so is a request that Pi repeats after compacting, which the subscription removes from the conversation.
 
 The fast-forward precondition is fingerprint equality: at dispatch the agent stores `JSON.stringify` of the inherited context messages (`[]` for `-i`), and `r` is offered only while the main session's current `buildSessionContext().messages` fingerprint still matches. The live fingerprint is cached per session manager and recomputed only when the branch leaf moves, so TUI-only entries (detach and attach lines) move the leaf, trigger one recompute, and correctly do not block the rebase. One rule covers isolated agents too: their base is empty, so they rebase only onto a still-empty session.
 
@@ -69,7 +79,7 @@ The file itself appears on the child's first assistant message (`_persist` defer
 
 ## Persisted names
 
-The extension was called pi-user-agents until it became pi-side-chat. Names written into session files keep the old prefix: the `pi-user-agents` message type and the `pi-user-agents-{dispatch,detached,attached,rebased}` entry types. So do the `<user_agent>` and `<user_agent_error>` tags in squashed payloads. Renaming them would orphan existing sessions, because attach reads the dispatch record and the renderers match these types. Names that live only in memory carry the new name (the widget key, the editor decoration symbols), so an old and a new install never share them.
+The extension was called pi-user-agents until it became pi-side-chat. Names written into session files keep the old prefix: the `pi-user-agents` message type and the `pi-user-agents-{dispatch,detached,attached,rebased}` entry types. So does the `<user_agent>` tag in squashed payloads. Renaming them would orphan existing sessions, because attach reads the dispatch record and the renderers match these types. Names that live only in memory carry the new name (the widget key, the editor decoration symbols), so an old and a new install never share them.
 
 ## Detaching
 
@@ -83,7 +93,7 @@ The session file does not persist the dispatch options, so every dispatch writes
 
 The dispatch preamble — built at the dispatch call site, sent verbatim by `runChildTurns`, or its place counterpart for `-h` and `--tmux` children — doubles as the boundary marker: `splitAtDispatchBoundary` finds the last user message carrying any of them and recovers the child's own conversation for the overlay and the inherited base whose fingerprint re-arms the rebase fast-forward. The last, because a child dispatched from a child inherits its parent's preambled prompt too; that grandchild gets a "yet another fork" preamble, chosen when its inherited context already carries a preamble. That holds for every place too. Children dispatched through 0.0.17 carry the old "ephemeral" wording, which stays recognized. The system messages directly before that prompt belong to the child's conversation: Pi persists the child's prompt and tool changes there on its first request, and counting them as base made every reattached child look drifted. The fingerprint compares content, not file bookkeeping: rebuilding custom, compaction, and branch summaries from a session file re-stamps their timestamps (and a branch summary's `fromId`), so `conversationFingerprint` drops those fields or a round-tripped base would never equal main's live context. Without a recognizable boundary (a fork child, or a child whose compaction summarized it away) the whole context attaches and the base is a sentinel that never matches, so `r` stays withheld.
 
-The attached agent parks idle first (`runAttachedTurns` waits for an instruction before running the shared turn loop), and its latest persisted response seeds `pendingSquashMessage`, so steering, `s`, and `r` work immediately without a new turn. A successful attach leaves an `Attached session …` breadcrumb — the detach line's counterpart — and both success states end with a "View agent?" confirmation that opens the overlay.
+The attached agent parks idle first (`runAttachedTurns` waits for an instruction before running the shared turn loop), and its latest persisted response, unless that request failed, seeds `pendingSquashMessage`, so steering, `s`, and `r` work immediately without a new turn. A successful attach leaves an `Attached session …` breadcrumb — the detach line's counterpart — and both success states end with a "View agent?" confirmation that opens the overlay.
 
 ## Herdr and tmux
 
@@ -118,6 +128,10 @@ User-defined model aliases (`name` in `models.json` `modelOverrides`) take prece
 Exact names should be unique: duplicate aliases silently select the first model, and an exact alias match currently ignores `--provider`, even if it names another provider.
 
 ## Editor: coloring and completion details
+
+### When Pi's editor lacks a member
+
+Coloring and completion call editor members that are mostly private, so a Pi update can remove one. `editor-support.ts` lists them all, and every editor is checked against that list before it is patched. If one is missing, Side leaves the editor and Pi's completion provider untouched and shows one warning, once per load of Side. The warning waits until Pi has drawn a resumed session's messages, so it lands below them; `queueMissingMembersNotice` explains the timing. `/side` itself does not depend on the editor. A new use of an editor member belongs in that list.
 
 ### Semantic command coloring
 

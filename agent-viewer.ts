@@ -76,9 +76,9 @@ const MIDDLE_TRUNCATION_PLACEHOLDER = "…";
 export function describeActivity(agent: RunningAgent): ActivityDescription {
 	if (agent.status === "done-waiting-to-post")
 		return { text: "done; posting result…", truncation: "tail" };
-	if (agent.status === "idle") return { text: agent.responseText, truncation: "tail" };
-	if (agent.status === "error")
+	if (agent.status === "error" || agentFailed(agent))
 		return { text: `Error: ${agent.error ?? "unknown"}`, truncation: "tail" };
+	if (agent.status === "idle") return { text: agent.responseText, truncation: "tail" };
 	if (agent.status === "starting") return { text: "starting child session…", truncation: "tail" };
 	if (!agent.latestFinalizedMessage) return { text: "", truncation: "tail" };
 	return describeMessage(agent.latestFinalizedMessage);
@@ -218,7 +218,7 @@ class RichToolRow {
 		private readonly allowPlainFallback: boolean,
 	) {
 		this.refreshReminderState = call.name === "schedule_wake" || call.name === "schedule_reminder";
-		// Pi 1.7 and 1.8 only use this TUI dependency to request a repaint. Invalidate our
+		// Pi 1.10 and 1.11 only use this TUI dependency to request a repaint. Invalidate our
 		// own row and transcript caches too; otherwise timer and preview updates stay stale.
 		const ui = {
 			requestRender: () => {
@@ -466,12 +466,12 @@ export class AgentViewer implements Component {
 		const paneLabel = running ? undefined : this.agent.paneLabel;
 		const status = live
 			? "running"
-			: idle
-				? "idle"
-				: paneLabel
-					? paneLabel
-					: failed
-						? "failed"
+			: paneLabel
+				? paneLabel
+				: failed
+					? "failed"
+					: idle
+						? "idle"
 						: "completed";
 		const metadata = [
 			th.fg("dim", this.agent.modelLabel),
@@ -634,10 +634,7 @@ export class AgentViewer implements Component {
 	}
 
 	private copyResponse(): void {
-		const text =
-			isRunningAgent(this.agent) || this.agent.ok
-				? this.agent.responseText
-				: (this.agent.error ?? "");
+		const text = agentFailed(this.agent) ? (this.agent.error ?? "") : this.agent.responseText;
 		this.copyToClipboard(text, "response");
 	}
 
@@ -963,7 +960,7 @@ function isSteerableAgent(agent: ViewableAgent): agent is RunningAgent {
 	return isLiveAgent(agent) || (isRunningAgent(agent) && agent.status === "idle");
 }
 
-function agentFailed(agent: ViewableAgent): boolean {
+export function agentFailed(agent: ViewableAgent): boolean {
 	return agent.error !== undefined || (!isRunningAgent(agent) && !agent.ok);
 }
 

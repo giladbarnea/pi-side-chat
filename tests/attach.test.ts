@@ -225,7 +225,7 @@ describe("buildAttachedAgent — an idle, steerable row rebuilt from the child's
 			...dispatched,
 		]);
 		try {
-			const agent = buildAttachedAgent(7, sessionManager, model, "/side-attach 0199");
+			const agent = buildAttachedAgent(7, sessionManager, model);
 
 			expect(agent.id).toBe("user-7");
 			expect(agent.sessionId).toBe(sessionManager.getSessionId());
@@ -261,7 +261,7 @@ describe("buildAttachedAgent — an idle, steerable row rebuilt from the child's
 	test("a child without a dispatch boundary attaches whole: full context, first prompt as task, no fast-forward base", () => {
 		const { sessionManager, sessionDirectory } = reopenedChildSession(inherited);
 		try {
-			const agent = buildAttachedAgent(2, sessionManager, model, "/side-attach 0199");
+			const agent = buildAttachedAgent(2, sessionManager, model);
 
 			expect(agent.task).toBe("original main prompt");
 			expect(agent.conversationMessages.map((message) => message.role)).toEqual([
@@ -319,7 +319,6 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 			model: "openai-codex/gpt-5.6-luna",
 			modelLabel: "luna",
 			task: "review the migration",
-			invocation: "/side-attach child-session-1",
 			notifyMainAgent: false,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "separate",
@@ -331,7 +330,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 			toolUses: 0,
 			turnCount: 0,
 			responseText: "migration reviewed",
-			conversationMessages: [],
+			conversationMessages: session.agent.state.messages,
 			session,
 			finished: Promise.resolve(),
 		} satisfies RunningAgent;
@@ -416,7 +415,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		await lifecycle;
 	});
 
-	test("a turn failure keeps its error in the widget without a transcript card", async () => {
+	test("a turn failure keeps its error on a parked, steerable row without a transcript card", async () => {
 		const session = {
 			isStreaming: false,
 			agent: { state: { messages: [] } },
@@ -445,13 +444,17 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		);
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		agent.resume?.("go");
-		await lifecycle;
+		await new Promise<void>((resolve) => setImmediate(resolve));
 
-		expect(agent.status).toBe("error");
+		expect(agent.status).toBe("idle");
 		expect(agent.error).toBe("provider exploded");
-		expect(completed).toHaveLength(1);
-		expect(completed[0]?.details.ok).toBe(false);
+		expect(agent.resume, "Expected the failed chat to wait for another message").toBeFunction();
+		expect(agent.pendingSquashMessage, "Expected no error to squash").toBeUndefined();
+		expect(completed).toEqual([]);
 		expect(entries, "Expected no transcript error card").toEqual([]);
+
+		agent.retire?.();
+		await lifecycle;
 	});
 
 	test("a bind failure settles through the same error path instead of stranding the row", async () => {
@@ -467,7 +470,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		} as unknown as FakeSession;
 		const agent = attachedAgent(session);
 		const entries: unknown[] = [];
-		const completed: AgentResultMessage[] = [];
+		const failed: RunningAgent[] = [];
 
 		const lifecycle = runAttachedTurns(
 			{
@@ -479,8 +482,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 			agent,
 			{
 				update: () => undefined,
-				addCompleted: (_agent: RunningAgent, message: AgentResultMessage) =>
-					completed.push(message),
+				addFailed: (failedAgent: RunningAgent) => failed.push(failedAgent),
 			} as never,
 		);
 		const outcome = await Promise.race([
@@ -493,7 +495,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 		);
 		expect(agent.status).toBe("error");
 		expect(agent.error).toBe("extension bind exploded");
-		expect(completed).toHaveLength(1);
+		expect(failed).toEqual([agent]);
 		expect(entries, "Expected no transcript error card").toEqual([]);
 	});
 });
@@ -630,7 +632,6 @@ describe("handleAttachCommand — the /side-attach command", () => {
 				model: "provider/model",
 				modelLabel: "model",
 				task: "plan the migration",
-				invocation: "/side plan the migration",
 				notifyMainAgent: false,
 				dispatchBaseFingerprint: "[]",
 				mainContextState: "separate",
@@ -670,7 +671,6 @@ describe("handleAttachCommand — the /side-attach command", () => {
 				model: "provider/model",
 				modelLabel: "model",
 				task: "plan the migration",
-				invocation: "/side plan the migration",
 				notifyMainAgent: false,
 				dispatchBaseFingerprint: "[]",
 				mainContextState: "separate",
@@ -766,7 +766,7 @@ describe("attach re-arms the rebase fast-forward — the round-tripped base fing
 			const reopened = SessionManager.open(child.getSessionFile() as string);
 			const model = { provider: "openai-codex", id: "gpt-5.6-luna", name: "luna" } as Model;
 
-			const agent = buildAttachedAgent(1, reopened, model, "/side-attach x");
+			const agent = buildAttachedAgent(1, reopened, model);
 
 			expect(
 				agent.dispatchBaseFingerprint,
@@ -871,7 +871,7 @@ describe("dispatch record — the dispatch-time facts attach cannot read from me
 			const reopened = SessionManager.open(child.getSessionFile() as string);
 			const model = { provider: "openai-codex", id: "gpt-5.6-luna", name: "luna" } as Model;
 
-			const agent = buildAttachedAgent(3, reopened, model, "/side-attach x", {
+			const agent = buildAttachedAgent(3, reopened, model, {
 				forwardedArgs: [],
 				task: "the stored task",
 				isolate: true,

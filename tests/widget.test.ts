@@ -75,7 +75,6 @@ function renderRunningHeader(
 		model: "provider/model",
 		modelLabel: "model",
 		task: "plan the migration",
-		invocation: "/side plan the migration",
 		notifyMainAgent: false,
 		dispatchBaseFingerprint: "[]",
 		mainContextState: overrides.mainContextState ?? "separate",
@@ -173,7 +172,6 @@ describe("UserAgentWidget steering", () => {
 			model: "provider/model",
 			modelLabel: "model",
 			task: "plan the migration",
-			invocation: "/side plan the migration",
 			notifyMainAgent: false,
 			dispatchBaseFingerprint: "[]",
 			status: "running",
@@ -242,7 +240,6 @@ describe("UserAgentWidget steering", () => {
 			model: "provider/model",
 			modelLabel: "model",
 			task: "plan the migration",
-			invocation: "/side plan the migration",
 			notifyMainAgent: false,
 			dispatchBaseFingerprint: "[]",
 			status: "running",
@@ -393,7 +390,6 @@ function openStreamingViewer(): StreamingViewer {
 		model: "provider/model",
 		modelLabel: "model",
 		task: "plan the migration",
-		invocation: "/side plan the migration",
 		notifyMainAgent: false,
 		dispatchBaseFingerprint: "[]",
 		status: "running",
@@ -466,7 +462,6 @@ describe("UserAgentWidget completed overlay", () => {
 			model: "provider/model",
 			modelLabel: "model",
 			task: "finish the task",
-			invocation: "/side -i finish the task",
 			notifyMainAgent: false,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "separate",
@@ -637,7 +632,6 @@ function buildIdleHarness(
 		model: "provider/model",
 		modelLabel: "model",
 		task: "hello how are you?",
-		invocation: "/side hello how are you?",
 		notifyMainAgent: false,
 		dispatchBaseFingerprint: "[]",
 		mainContextState: "separate",
@@ -828,12 +822,9 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 			squashable: false,
 		});
 		const failedHarness = buildIdleHarness();
-		const failedMessage = failedHarness.agent.pendingSquashMessage;
-		if (!failedMessage) throw new Error("Idle harness did not provide a failed result");
 		failedHarness.agent.status = "posted";
 		failedHarness.agent.error = "child failed";
-		failedMessage.details.ok = false;
-		failedHarness.widget.addCompleted(failedHarness.agent, failedMessage, { squashable: false });
+		failedHarness.widget.addFailed(failedHarness.agent);
 		const header = (harness: IdleHarness) =>
 			harness.widgetComponent().render(120).find((line) => line.includes("/side")) ?? "";
 
@@ -851,6 +842,72 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 		);
 	});
 
+	test("a failed chat waiting for a message reads as failed, before and after h moves it", async () => {
+		const copied: Array<string | undefined> = [];
+		const clipboard = spyOn(childProcess, "execFile").mockImplementation(
+			(() => ({ stdin: { end: (text?: string) => { copied.push(text); } } })) as unknown as typeof childProcess.execFile,
+		);
+		try {
+			const harness = buildIdleHarness(undefined, noRebase, [], {
+				available: () => true,
+				split: async () => ({ paneId: "w1:p3", start: async () => undefined }),
+			});
+			harness.agent.error = "fetch failed";
+			harness.agent.responseText = "partial answer";
+			harness.agent.pendingSquashMessage = undefined;
+			const row = () => harness.widgetComponent().render(140).join("\n");
+
+			expect(row()).toMatch(/✗ Side chats[^]*✗ \/side.*failed[^]*Error: fetch failed/);
+			expect(harness.foregroundCalls.filter(({ text }) => text === "Error: fetch failed").at(-1)?.color).toBe("error");
+			harness.openViewer();
+			harness.viewer().handleInput?.("c");
+			expect(harness.viewer().render(140).join("\n")).toMatch(/✗ \/side.*failed[^]*fetch failed[^]*Enter steer/);
+			harness.viewer().handleInput?.("\x1b");
+			await harness.settleViewer();
+			harness.sendWidgetKey("c");
+			expect(copied, "c must copy the error, from the overlay and from the row").toEqual(["fetch failed", "fetch failed"]);
+
+			harness.sendWidgetKey("h");
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(harness.retireCalls()).toBe(1);
+			expect(row()).toMatch(/✗ Side chats[^]*Error: fetch failed/);
+		} finally {
+			clipboard.mockRestore();
+		}
+	});
+
+	test("a failed chat moved to a herdr pane still rebases only up to its last good answer", async () => {
+		const delivered: AgentMessage[][] = [];
+		const harness = buildIdleHarness(undefined, { canDeliver: () => true, deliver: (_agent, messages) => delivered.push(messages) }, [], {
+			available: () => true,
+			split: async () => ({ paneId: "w1:p3", start: async () => undefined }),
+		});
+		const { agent } = harness;
+		agent.lastAnswer = { message: agent.pendingSquashMessage!, messageCount: agent.conversationMessages.length };
+		agent.conversationMessages.push({ role: "user", content: "and then?", timestamp: 3 });
+		agent.error = "fetch failed";
+		harness.sendWidgetKey("\x1b[B");
+		harness.sendWidgetKey("h");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		harness.sendWidgetKey("\x1b[B");
+		harness.sendWidgetKey("r");
+		expect(delivered.map((messages) => messages.map((message) => message.role))).toEqual([["user", "assistant"]]);
+	});
+
+	test("failed chats below the last visible row still show, in red, in the count of hidden rows", () => {
+		const sibling = (number: number, error?: string) =>
+			({ ...buildIdleHarness().agent, id: `user-${number}`, startedAt: Date.now() + number, error }) satisfies RunningAgent;
+		const lastLine = (siblings: RunningAgent[]) => {
+			const harness = buildIdleHarness(undefined, noRebase, siblings);
+			return { text: harness.widgetComponent().render(120).at(-1), colors: harness.foregroundCalls };
+		};
+
+		expect(lastLine([2, 3, 4, 5].map((number) => sibling(number))).text).toBe("└─ +2 more");
+		const { text, colors } = lastLine([sibling(2, "visible"), sibling(3), sibling(4, "hidden"), sibling(5)]);
+		expect(text).toBe("└─ +2 more · ✗ 1 failed");
+		expect(colors).toContainEqual({ color: "error", text: "✗ 1 failed" });
+	});
+
 	test("draws a failed snapshot's Error line in the theme's error color", () => {
 		const truecolor: Record<string, string> = { error: "224;108;117", dim: "74;80;90", muted: "118;118;118" };
 		const theme = {
@@ -861,12 +918,9 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 			strikethrough: (text: string) => text,
 		} as unknown as Theme;
 		const harness = buildIdleHarness();
-		const failedMessage = harness.agent.pendingSquashMessage;
-		if (!failedMessage) throw new Error("Idle harness did not provide a failed result");
 		harness.agent.status = "posted";
 		harness.agent.error = "503 Service Unavailable";
-		failedMessage.details.ok = false;
-		harness.widget.addCompleted(harness.agent, failedMessage, { squashable: false });
+		harness.widget.addFailed(harness.agent);
 		let component: Component | undefined;
 		harness.widget.setUI({
 			onTerminalInput: () => () => undefined,
@@ -1136,7 +1190,6 @@ function secondaryAgent(
 		model: "provider/model",
 		modelLabel: "model",
 		task: `secondary task ${sequence}`,
-		invocation: `/side secondary task ${sequence}`,
 		notifyMainAgent: false,
 		dispatchBaseFingerprint: "[]",
 		mainContextState: "separate",
@@ -1588,7 +1641,6 @@ describe("UserAgentWidget attach queries", () => {
 			model: "provider/model",
 			modelLabel: "model",
 			task: "plan the migration",
-			invocation: "/side plan the migration",
 			notifyMainAgent: false,
 			dispatchBaseFingerprint: "[]",
 			mainContextState: "separate",

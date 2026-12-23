@@ -7,7 +7,7 @@
 [![Pi extension](https://shieldcn.dev/badge/pi-extension.svg?variant=secondary)](https://github.com/earendil-works/pi)
 [![npm version](https://shieldcn.dev/npm/%40giladbarnea%2Fside.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/side)
 [![CI tests](https://shieldcn.dev/github/ci/giladbarnea/pi-side-chat.svg?workflow=test.yml&branch=main&variant=secondary)](https://github.com/giladbarnea/pi-side-chat/actions/workflows/test.yml)
-[![Pi 1.7 and 1.8](https://shieldcn.dev/badge/Pi-1.7_%7C_1.8.svg?variant=secondary)](https://github.com/earendil-works/pi)
+[![Pi 1.10 and 1.11](https://shieldcn.dev/badge/Pi-1.10_%7C_1.11.svg?variant=secondary)](https://github.com/earendil-works/pi)
 [![TypeScript](https://shieldcn.dev/badge/typescript.svg?logo=typescript&variant=secondary)](https://www.typescriptlang.org/)
 [![tested with Bun](https://shieldcn.dev/badge/tested_with-Bun.svg?variant=secondary)](https://bun.sh/)
 [![MIT license](https://shieldcn.dev/github/license/giladbarnea/pi-side-chat.svg?variant=secondary)](https://github.com/giladbarnea/pi-side-chat/blob/main/LICENSE)
@@ -24,7 +24,7 @@ Pi extensions give your agent subagents. Side gives **you** your own: side chats
 pi install npm:@giladbarnea/side
 ```
 
-Pi 1.7 & 1.8 · zero config. Coming from `pi-user-agents`? Remove it first: both load their own widget.
+Pi 1.10 & 1.11 · zero config. Coming from `pi-user-agents`? Remove it first: both load their own widget.
 
 ---
 
@@ -44,7 +44,7 @@ A side chat forks off with the current conversation as its memory and gets to wo
 
 - **Dispatch:** `/side <task>` starts a side chat in the background, knowing everything the main agent knows. `-i` starts it with a blank slate. Start as many as you like.
 - **Watch:** each side chat gets a row under the editor: status, task, model, turns, tool uses, time, and a one-cell context meter. `←` or `↓` focuses it; `Enter` opens the live conversation.
-- **Steer:** `Enter` in the overlay sends a message mid-turn, or starts another turn once it's idle. `Ctrl+x` interrupts only the current turn.
+- **Steer:** `Enter` in the overlay sends a message mid-turn, or starts another turn once it's idle or its request failed. `Ctrl+x` interrupts only the current turn.
 - **Detach:** `d` twice stops it and keeps its session. Resume it later with `/resume`, or bring it back as a side chat with `/side-attach <id>`.
 
 [![The side chats widget under the editor](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/below-editor-widget-2.png)](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/below-editor-widget-2.png)
@@ -59,6 +59,8 @@ By default, the main agent never learns a side chat happened. Ask one ten questi
 
 - **Squash (`s`, or dispatch with `-s`):** delivers a compact record: every message you sent and the final answer to each, with no thinking or tool traffic. Early turns survive even if the side chat compacted its own context.
 - **Rebase (`r`):** appends the side chat's whole conversation to the main session, as if you had prompted the main agent all along. Like a git fast-forward, it works only while the main conversation hasn't moved since the dispatch.
+
+**A failed side chat leaves no trace either,** not even with `-s`. Its row shows a red ✗ and the error. Send it a message to try again, or bring in the answers it gave before the failure with `s` or `r`. The failure itself never goes in.
 
 ---
 
@@ -89,7 +91,7 @@ Each side chat takes the `pi` CLI's own flags. Options come first; everything af
 | Flag | Effect |
 |---|---|
 | `-i`, `--isolate` | Start without the conversation snapshot |
-| `-s`, `--squash` | Squash the result into the main context on completion |
+| `-s`, `--squash` | Squash the result into the main context once it succeeds |
 | `-h`, `--herdr` [`pane`\|`tab`\|`workspace`] | Start in a new herdr pane (default), tab or workspace |
 | `--tmux` | Start in a new tmux pane |
 | `-m MODEL` | Model for this side chat (Pi's `--model`) |
@@ -99,7 +101,7 @@ Each side chat takes the `pi` CLI's own flags. Options come first; everything af
 |---|---|---|
 | Editor | `←` / `↓` | Focus the widget |
 | Widget | `↑` `↓` · `Enter` | Select · open the overlay |
-| Overlay | `Enter` | Steer, or start another turn when idle |
+| Overlay | `Enter` | Steer, or start another turn when idle or failed |
 | Overlay | `Ctrl+o` | Expand or collapse tool rows (Pi's expand key) |
 | Widget, overlay | `Ctrl+x` | Interrupt the current turn |
 | Widget, overlay | `s` · `r` | Squash · rebase into the main context |

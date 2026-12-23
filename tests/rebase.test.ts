@@ -76,6 +76,15 @@ describe("selectRebaseMessages — the child conversation, as if it happened in 
 		expect(selected[4]).toBe(messages[5] as AgentMessage);
 	});
 
+	test("drops failed requests, also with part of an answer: the user's messages and later answers stay", () => {
+		const user1 = { role: "user", content: "the task", timestamp: 1 };
+		const cutOff = { role: "assistant", content: [{ type: "text", text: "Half an ans" }], timestamp: 2, stopReason: "error", errorMessage: "terminated" };
+		const user2 = { role: "user", content: "go on", timestamp: 3 };
+		const answer = { role: "assistant", content: [{ type: "text", text: "final answer" }], timestamp: 4, stopReason: "stop" };
+
+		expect(selectRebaseMessages("the task", [user1, cutOff, user2, answer] as AgentMessage[]) as object[]).toEqual([user1, user2, answer]);
+	});
+
 	test("replaces the first user message's prefixed instruction with the plain task", () => {
 		const messages = [
 			{
@@ -258,6 +267,25 @@ describe("createRebaseDelivery — fast-forward onto the dispatching session", (
 			expect(contextMessages[0]).toMatchObject({
 				summary: "the child's own compaction summary",
 			});
+		} finally {
+			rmSync(sessionDirectory, { recursive: true, force: true });
+		}
+	});
+
+	test("a kept tail that reaches past a failed request of main's still starts at the right message", () => {
+		const { sessionManager, sessionDirectory } = seedMainSession();
+		try {
+			sessionManager.appendMessage({ role: "assistant", content: [], timestamp: 3, stopReason: "error", errorMessage: "overloaded" } as never);
+			const ctx = { sessionManager, hasUI: false, switchSession: async () => ({ cancelled: false }) } as unknown as ExtensionCommandContext;
+			const delivery = createRebaseDelivery({ appendEntry: () => undefined } as unknown as ExtensionAPI, () => ctx);
+
+			delivery.deliver(agentWithBase(mainContextFingerprint(sessionManager)), [
+				{ role: "user", content: "the task", timestamp: 4 },
+				{ role: "compactionSummary", summary: "covers the original prompt", tokensBefore: 90_000, timestamp: 5, keptTailCount: 2 },
+			] as AgentMessage[]);
+
+			const context = SessionManager.open(sessionManager.getSessionFile() as string).buildSessionContext().messages;
+			expect(context[1], "The child kept main's last answer and its own task").toMatchObject({ content: [{ text: "original answer" }] });
 		} finally {
 			rmSync(sessionDirectory, { recursive: true, force: true });
 		}

@@ -23,7 +23,7 @@ export type AgentColorSpan = { start: number; end: number; color: ThemeColor };
 
 type LayoutLine = { text: string; hasCursor?: boolean; cursorPos?: number };
 type ColoringRuntimeEditor = EditorComponent & {
-	getLines?: () => string[];
+	getLines: () => string[];
 	/** Up to Pi 1.10: lays out the whole text. */
 	layoutText?: (contentWidth: number) => LayoutLine[];
 	/** Since Pi 1.11: new layout lines for the visible rows of a cached layout. */
@@ -81,10 +81,6 @@ export function decorateColoringEditor<T extends EditorComponent>(
 	const runtimeEditor = editor as T & ColoredEditor;
 	if (runtimeEditor[COLORED_EDITOR]) return editor;
 	const { layoutRows, layoutText, getLines } = runtimeEditor;
-	if (!(layoutRows || layoutText) || !getLines)
-		throw new Error(
-			"pi-side-chat coloring requires editor.getLines() and editor.layoutRows() or editor.layoutText()",
-		);
 	/** Paint layout lines whose first one starts at column `offset` of the first logical line. */
 	const paintLayoutLines = (layoutLines: LayoutLine[], offset: number): LayoutLine[] => {
 		const line = getLines.call(editor)[0] ?? "";

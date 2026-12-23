@@ -33,6 +33,7 @@ import type {
 	AgentMessage,
 	AgentResultMessage,
 	AgentSession,
+	AssistantMessage,
 	ChildCompactionMessage,
 	ExtensionAPI,
 	ExtensionCommandContext,
@@ -49,8 +50,10 @@ import type { DispatchRecordData } from "./shared.js";
 import {
 	DISPATCH_ENTRY_TYPE,
 	errorMessage,
+	failedTryMarker,
 	formatModel,
 	formatModelLabel,
+	isFailedRequest,
 	logSteering,
 	REBASED_ENTRY_TYPE,
 	usesRichToolRenderer,
@@ -72,7 +75,6 @@ export async function handleAgentCommand(
 	nextAgentNumber: () => number,
 	command: AgentCommandName,
 	args: string,
-	invocation: string,
 	ctx: ExtensionCommandContext,
 ): Promise<void> {
 	try {
@@ -84,11 +86,10 @@ export async function handleAgentCommand(
 			nextAgentNumber,
 			command,
 			args,
-			invocation,
 			ctx,
 		);
 	} catch (error) {
-		reportCommandError(pi, command, args, ctx, errorMessage(error));
+		reportCommandError(ctx, error);
 	}
 }
 
@@ -100,7 +101,6 @@ async function startUserAgent(
 	nextAgentNumber: () => number,
 	command: AgentCommandName,
 	args: string,
-	invocation: string,
 	ctx: ExtensionCommandContext,
 ): Promise<void> {
 	const parsed = parseAgentCommand(args, command);
@@ -131,7 +131,6 @@ async function startUserAgent(
 		command,
 		model,
 		parsed,
-		invocation,
 		conversationFingerprint(inheritedMessages),
 	);
 
@@ -282,7 +281,6 @@ function createRunningAgent(
 	command: AgentCommandName,
 	model: Model,
 	parsed: ParsedAgentCommand,
-	invocation: string,
 	dispatchBaseFingerprint: string,
 ): RunningAgent {
 	return {
@@ -293,7 +291,6 @@ function createRunningAgent(
 		model: formatModel(model),
 		modelLabel: formatModelLabel(model),
 		task: parsed.task,
-		invocation,
 		notifyMainAgent: parsed.squash,
 		dispatchBaseFingerprint,
 		mainContextState: parsed.squash ? "will-squash" : "separate",
@@ -348,7 +345,11 @@ export function createRebaseDelivery(
 			// A replayed compaction's kept tail may reach back into main's existing context.
 			const priorContextEntryIds = sessionManager
 				.buildContextEntries()
-				.flatMap((entry) => sessionEntryToContextMessages(entry).map(() => entry.id));
+				.flatMap((entry) =>
+					sessionEntryToContextMessages(entry)
+						.filter((message) => !isFailedRequest(message))
+						.map(() => entry.id),
+				);
 			persistMessages(sessionManager, messages, priorContextEntryIds);
 			pi.appendEntry<RebasedEntryData>(REBASED_ENTRY_TYPE, {
 				sessionId: agent.sessionId,
@@ -651,12 +652,10 @@ async function runAgentLifecycle(
 			widget,
 		);
 		unsubscribe = subscribeToChildSession(session, runningAgent, widget);
-		const preamble = carriesDispatchPreamble(inheritedMessages)
-			? REFORK_DISPATCH_PREAMBLE
-			: DISPATCH_PREAMBLE;
-		await runChildTurns(pi, isShuttingDown, preamble + task, session, runningAgent, widget);
+		const instruction = backgroundInstruction(task, inheritedMessages);
+		await runChildTurns(pi, isShuttingDown, instruction, session, runningAgent, widget);
 	} catch (error) {
-		reportAgentFailure(pi, isShuttingDown, runningAgent, widget, error);
+		reportAgentFailure(runningAgent, widget, error);
 	} finally {
 		unsubscribe?.();
 		if (session) {
@@ -666,10 +665,8 @@ async function runAgentLifecycle(
 	}
 }
 
-/** Record a failed lifecycle in the widget and deliver it only when squash was requested. */
+/** Show a failure that ended the child session's lifecycle. A failed turn does not end it: see parkFailedTurn. */
 export function reportAgentFailure(
-	pi: ExtensionAPI,
-	isShuttingDown: () => boolean,
 	runningAgent: RunningAgent,
 	widget: UserAgentWidget,
 	error: unknown,
@@ -678,23 +675,44 @@ export function reportAgentFailure(
 		logSteering(runningAgent.id, "agent-aborted");
 		return;
 	}
+	recordFailure(runningAgent, error);
+	widget.addFailed(runningAgent);
+}
+
+/** A failure is the user's concern: the row and the overlay show it, and s and r go back to the last good answer. */
+function recordFailure(runningAgent: RunningAgent, error: unknown): void {
 	const message = errorMessage(error);
 	logSteering(runningAgent.id, "agent-error", { error: message });
 	runningAgent.status = "error";
 	runningAgent.completedAt = Date.now();
 	runningAgent.error = message;
-	if (runningAgent.notifyMainAgent && isShuttingDown()) {
-		runningAgent.mainContextState = "separate";
-		return;
+	runningAgent.mainContextState = "separate";
+	runningAgent.pendingSquashMessage = runningAgent.lastAnswer?.message;
+	// A cut-off answer is real text that "continue" builds on; anything else said during a failed try is no answer.
+	if (lastRequest(runningAgent.conversationMessages)?.stopReason !== "length")
+		runningAgent.conversationMessages.push(failedTryMarker());
+}
+
+/**
+ * Record a failed turn and park its agent, which stays steerable because its session is intact.
+ * Resolves like waitForInstruction.
+ */
+async function parkFailedTurn(
+	isShuttingDown: () => boolean,
+	runningAgent: RunningAgent,
+	widget: UserAgentWidget,
+	error: unknown,
+): Promise<string | undefined> {
+	if (runningAgent.aborted) {
+		logSteering(runningAgent.id, "agent-aborted");
+		return undefined;
 	}
-	const resultMessage = buildAgentResultMessage(
-		runningAgent,
-		{ ok: false, error: message },
-		{ display: false },
-	);
-	widget.addCompleted(runningAgent, resultMessage, { squashable: !runningAgent.notifyMainAgent });
-	if (postUserAgentResult(pi, isShuttingDown, runningAgent.notifyMainAgent, resultMessage))
-		runningAgent.status = "posted";
+	recordFailure(runningAgent, error);
+	if (isShuttingDown()) return undefined;
+	runningAgent.interruptRequested = false;
+	runningAgent.status = "idle";
+	widget.update();
+	return waitForInstruction(runningAgent, widget);
 }
 
 /** Every background dispatch prefixes its task with this; attach recognizes it as the child's dispatch boundary. */
@@ -734,6 +752,11 @@ function carriesDispatchPreamble(messages: readonly AgentMessage[]): boolean {
 	return messages.some((message) => dispatchTask(message) !== undefined);
 }
 
+/** What a background child is sent first: its task behind the preamble that fits what it inherited. */
+export function backgroundInstruction(task: string, inheritedMessages: readonly AgentMessage[]): string {
+	return (carriesDispatchPreamble(inheritedMessages) ? REFORK_DISPATCH_PREAMBLE : DISPATCH_PREAMBLE) + task;
+}
+
 /** The task of a user message that carries a dispatch preamble, or undefined for any other message. */
 export function dispatchTask(message: AgentMessage): string | undefined {
 	if (message.role !== "user") return undefined;
@@ -758,6 +781,25 @@ export async function runChildTurns(
 	runningAgent: RunningAgent,
 	widget: UserAgentWidget,
 ): Promise<void> {
+	let instruction: string | undefined = initialInstruction;
+	while (instruction !== undefined) {
+		try {
+			return await runTurnsUntilFailure(pi, isShuttingDown, instruction, session, runningAgent, widget);
+		} catch (error) {
+			instruction = await parkFailedTurn(isShuttingDown, runningAgent, widget, error);
+		}
+	}
+}
+
+/** The turns of runChildTurns up to the first failed one, whose error it throws. */
+async function runTurnsUntilFailure(
+	pi: ExtensionAPI,
+	isShuttingDown: () => boolean,
+	initialInstruction: string,
+	session: AgentSession,
+	runningAgent: RunningAgent,
+	widget: UserAgentWidget,
+): Promise<void> {
 	let instruction = initialInstruction;
 	while (true) {
 		if (runningAgent.aborted) return;
@@ -768,7 +810,7 @@ export async function runChildTurns(
 				streaming: session.isStreaming,
 				instructionLength: instruction.length,
 			});
-			await session.prompt(instruction);
+			await promptChild(session, runningAgent, instruction);
 		}
 		if (runningAgent.aborted) return;
 		if (runningAgent.interruptRequested || runningAgent.runAborted) {
@@ -782,11 +824,7 @@ export async function runChildTurns(
 			runningAgent.status = "done-waiting-to-post";
 			runningAgent.completedAt = Date.now();
 			runningAgent.responseText = response;
-			const resultMessage = buildAgentResultMessage(
-				runningAgent,
-				{ ok: true, response },
-				{ display: false },
-			);
+			const resultMessage = buildAgentResultMessage(runningAgent, { display: false });
 			runningAgent.pendingSquashMessage = runningAgent.notifyMainAgent
 				? undefined
 				: resultMessage;
@@ -800,7 +838,7 @@ export async function runChildTurns(
 			continue;
 		}
 
-		const response = getFinalAssistantText(session);
+		const response = finalAnswer(runningAgent);
 		logSteering(runningAgent.id, "turn-prompt-resolved", {
 			responseLength: response.length,
 			messageCount: session.agent.state.messages.length,
@@ -808,11 +846,7 @@ export async function runChildTurns(
 		runningAgent.status = "done-waiting-to-post";
 		runningAgent.completedAt = Date.now();
 		runningAgent.responseText = response;
-		const resultMessage = buildAgentResultMessage(
-			runningAgent,
-			{ ok: true, response },
-			{ display: false },
-		);
+		const resultMessage = buildAgentResultMessage(runningAgent, { display: false });
 		if (runningAgent.notifyMainAgent) {
 			if (isShuttingDown()) {
 				runningAgent.mainContextState = "separate";
@@ -825,6 +859,7 @@ export async function runChildTurns(
 			return;
 		}
 		runningAgent.pendingSquashMessage = resultMessage;
+		runningAgent.lastAnswer = { message: resultMessage, messageCount: runningAgent.conversationMessages.length };
 		if (isShuttingDown()) return;
 		runningAgent.status = "idle";
 		logSteering(runningAgent.id, "agent-idle", { turnCount: runningAgent.turnCount });
@@ -833,6 +868,26 @@ export async function runChildTurns(
 		if (next === undefined) return;
 		instruction = next;
 	}
+}
+
+/**
+ * Send one instruction. Pi can reject a prompt before recording it, for example without a login;
+ * that instruction then goes again ahead of the next one, or the chat would never learn its task.
+ */
+async function promptChild(
+	session: AgentSession,
+	runningAgent: RunningAgent,
+	instruction: string,
+): Promise<void> {
+	const unsent = runningAgent.unsentInstruction;
+	// Queued first, so it follows the unsent instruction into the same request.
+	if (unsent !== undefined) await session.steer(instruction);
+	runningAgent.unsentInstruction = unsent ?? instruction;
+	const markSent = () => {
+		runningAgent.unsentInstruction = undefined;
+	};
+	await session.prompt(runningAgent.unsentInstruction, { preflightResult: markSent });
+	markSent();
 }
 
 function interruptedTurnResponse(session: AgentSession, turnMessageStart: number, reason: string): string {
@@ -940,6 +995,7 @@ export function waitForInstruction(
 			agent.status = "running";
 			agent.turnStartedAt = Date.now();
 			agent.completedAt = undefined;
+			agent.error = undefined;
 			settle(instruction);
 			widget.update();
 		};
@@ -958,8 +1014,14 @@ export function subscribeToChildSession(
 	return session.subscribe((event: AgentSessionEvent) => {
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
 			// Compaction never emits message events; capture it here or the rebase stream misses it.
+			// Pi repeats the request that was too long or cut off, and leaves the first try out of its context.
+			if (event.willRetry) {
+				const repeated = lastRequest(runningAgent.conversationMessages);
+				runningAgent.conversationMessages = runningAgent.conversationMessages.filter((message) => message !== repeated);
+			}
 			// At this instant the live context is exactly [summary, kept tail], so the tail is countable.
-			const keptTailCount = Math.max(0, session.agent.state.messages.length - 1);
+			// A rebase leaves failed requests out, so they don't count.
+			const keptTailCount = session.agent.state.messages.slice(1).filter((message) => !isFailedRequest(message)).length;
 			const compactionMessage: ChildCompactionMessage = {
 				role: "compactionSummary",
 				summary: event.result.summary,
@@ -1026,24 +1088,37 @@ export function subscribeToChildSession(
 	});
 }
 
-export function assistantText(message: Extract<AgentMessage, { role: "assistant" }>): string {
+export function assistantText(message: AssistantMessage): string {
 	return message.content
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)
 		.join("\n");
 }
 
-function getFinalAssistantText(session: AgentSession): string {
-	const assistantMessages = session.agent.state.messages.filter(
-		(message) => message.role === "assistant",
-	);
-	const lastMessage = assistantMessages.at(-1);
-	if (!lastMessage) throw new Error("Side chat finished without an assistant message");
-	if (lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted") {
-		throw new Error(lastMessage.errorMessage ?? `Side chat ${lastMessage.stopReason}`);
-	}
+export function lastRequest(messages: readonly AgentMessage[]): AssistantMessage | undefined {
+	return messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+}
 
-	const text = assistantText(lastMessage).trim();
-	if (!text) throw new Error("Side chat returned no text response");
-	return text;
+/**
+ * Why a run that ended with this request has no complete answer; undefined when it has one. The one
+ * place that decides whether a side chat succeeded, live or attached.
+ */
+export function runFailure(request: AssistantMessage | undefined): string | undefined {
+	if (!request) return "Side chat finished without an assistant message";
+	if (request.stopReason === "length") return "Response was truncated before completion.";
+	if (request.stopReason !== "stop" && request.stopReason !== "toolUse")
+		return request.errorMessage ?? `Side chat ${request.stopReason}`;
+	return assistantText(request).trim() ? undefined : "Side chat returned no text response";
+}
+
+/**
+ * The answer that ended the run; throws when it failed. Reads the chat's own messages, not the model's
+ * context: Pi takes failed and cut-off requests out of that one, which leaves an older answer last,
+ * perhaps the main agent's.
+ */
+function finalAnswer(runningAgent: RunningAgent): string {
+	const request = lastRequest(runningAgent.conversationMessages);
+	const failure = runFailure(request);
+	if (failure !== undefined) throw new Error(failure);
+	return assistantText(request!).trim();
 }
