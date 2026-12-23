@@ -1132,6 +1132,8 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 
 	const CONTEXT_AND_CACHE_TOOLS = [
 		"team_remove_teammates",
+		"team_reload_teammates",
+		"wake_when",
 		"keep_cache_warm",
 		"context_meter",
 		"context_outline",
