@@ -1,18 +1,25 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { createAgentSessionFromServices, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	createAgentSessionFromServices,
+	sessionEntryToContextMessages,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { forwardedArgsForPane } from "./command-line.js";
 import { herdrAgentName, insideHerdr, splitPane, startPi } from "./herdr.js";
 import { conversationFingerprint } from "./rebase.js";
 import {
 	assistantText,
+	backgroundInstruction,
 	createChildServices,
 	dispatchTask,
+	lastRequest,
 	parentExtensionArgs,
 	parseForwardedArgs,
 	reportAgentFailure,
 	resolveToolOptions,
 	runChildTurns,
+	runFailure,
 	subscribeToChildSession,
 	userMessageText,
 	waitForInstruction,
@@ -31,9 +38,9 @@ import type {
 import {
 	ATTACHED_ENTRY_TYPE,
 	DISPATCH_ENTRY_TYPE,
+	failedTryMarker,
 	formatModel,
 	formatModelLabel,
-	isFailedRequest,
 	logSteering,
 } from "./shared.js";
 import { buildAgentResultMessage, reportCommandError } from "./transcript.js";
@@ -113,8 +120,8 @@ export function readDispatchRecord(
 
 /**
  * Rebuild an idle, steerable RunningAgent from a reopened child session and its resolved model.
- * The child's own conversation, task, latest response, and rebase base all come from the file;
- * the dispatch record refines the task and context flag, and with no recognizable dispatch
+ * The child's own conversation, task, latest response, failure, and rebase base all come from the
+ * file; the dispatch record refines the task and context flag, and with no recognizable dispatch
  * boundary the whole context attaches and rebase stays withheld.
  */
 export function buildAttachedAgent(
@@ -124,18 +131,23 @@ export function buildAttachedAgent(
 	record?: DispatchRecordData,
 ): RunningAgent {
 	const contextMessages = childSessionManager.buildSessionContext().messages;
-	const boundary = splitAtDispatchBoundary(contextMessages);
+	// Unlike the context, the file keeps the failed and cut-off requests that Pi leaves out for the model.
+	const recordedMessages = childSessionManager.getBranch().flatMap(sessionEntryToContextMessages);
+	const recordedBoundary = splitAtDispatchBoundary(recordedMessages);
+	// Pi can refuse the task before recording it, for example without a login. Then the file holds only what the chat inherited.
+	const taskRefused = record !== undefined && recordedBoundary === undefined;
+	const boundary = taskRefused
+		? { base: contextMessages, conversation: [], task: record.task }
+		: splitAtDispatchBoundary(contextMessages);
 	const conversationMessages = structuredClone(boundary?.conversation ?? contextMessages);
 	const firstUserMessage = contextMessages.find((message) => message.role === "user");
-	const lastAssistantMessage = conversationMessages.findLast(
-		(message): message is Extract<AgentMessage, { role: "assistant" }> =>
-			message.role === "assistant",
-	);
-	const failure =
-		lastAssistantMessage && isFailedRequest(lastAssistantMessage)
-			? (lastAssistantMessage.errorMessage ?? "Side chat error")
-			: undefined;
-	const responseText = lastAssistantMessage ? assistantText(lastAssistantMessage).trim() : "";
+	const request = taskRefused ? undefined : lastRequest(recordedBoundary?.conversation ?? recordedMessages);
+	// An aborted request is an interrupted chat, not a failed one.
+	const failure = request?.stopReason === "aborted" ? undefined : runFailure(request);
+	if (failure !== undefined && request && lastRequest(conversationMessages)?.timestamp !== request.timestamp)
+		conversationMessages.push(structuredClone(request));
+	if (failure !== undefined && request?.stopReason !== "length") conversationMessages.push(failedTryMarker());
+	const responseText = request ? assistantText(request).trim() : "";
 	const now = Date.now();
 	const agent: RunningAgent = {
 		id: `user-${sequenceNumber.toString(36)}`,
@@ -167,6 +179,7 @@ export function buildAttachedAgent(
 		responseText,
 		conversationMessages,
 		error: failure,
+		unsentInstruction: taskRefused ? backgroundInstruction(record.task, contextMessages) : undefined,
 		finished: Promise.resolve(),
 	};
 	if (responseText && failure === undefined)

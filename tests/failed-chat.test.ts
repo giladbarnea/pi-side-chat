@@ -14,7 +14,16 @@ import type { UIContext } from "../shared.ts";
 import { withLaunchArgs, withTemporaryAgentDir } from "./agent-dir.ts";
 
 /** One request of the side chat's model: the text it streamed, and the error that cut it off, if any. */
-type ScriptedAnswer = { text?: string; error?: string; toolCall?: boolean };
+type ScriptedAnswer = {
+	text?: string;
+	error?: string;
+	/** Call the look tool, or the finish tool, which ends the run. */
+	toolCall?: "look" | "finish";
+	/** Stop at the output limit. `early`: before the model's own limit, which makes Pi compact and retry. */
+	length?: "full" | "early";
+	/** Answer only when aborted. */
+	hangs?: boolean;
+};
 type Script = { answers: ScriptedAnswer[]; mainRequests: string[] };
 
 const OFFLINE = "getaddrinfo ENOTFOUND api.example.com";
@@ -27,26 +36,28 @@ import * as ai from "@earendil-works/pi-ai";
 
 export default function (pi) {
 	const script = globalThis.failedChatScript;
-	pi.registerTool({ name: "look", label: "look", description: "Look", parameters: { type: "object", properties: {} },
-		execute: async () => ({ content: [{ type: "text", text: "looked" }], details: {} }) });
-	pi.registerProvider("scripted", {
-		api: "scripted-api", baseUrl: "http://127.0.0.1:9", apiKey: "local-test-only",
+	for (const name of ["look", "finish"]) pi.registerTool({ name, label: name, description: name, parameters: { type: "object", properties: {} },
+		execute: async () => ({ content: [{ type: "text", text: "done" }], details: {}, terminate: name === "finish" }) });
+	for (const [provider, apiKey] of [["scripted", "local-test-only"], ["locked", "$SIDE_TEST_LOGIN"]]) pi.registerProvider(provider, {
+		api: provider + "-api", baseUrl: "http://127.0.0.1:9", apiKey,
 		models: ["main", "side"].map((id) => ({ id, name: id, reasoning: false, input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 })),
-		streamSimple: (model, context) => {
+		streamSimple: (model, context, options) => {
 			if (model.id === "main") script.mainRequests.push(JSON.stringify(context.messages));
 			const answer = model.id === "main" ? { text: "main answer" } : script.answers.shift();
-			const stopReason = answer.error ? "error" : answer.toolCall ? "toolUse" : "stop";
+			const stopReason = answer.hangs ? "aborted" : answer.error ? "error" : answer.length ? "length" : answer.toolCall ? "toolUse" : "stop";
 			const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
 				content: [...(answer.text ? [{ type: "text", text: answer.text }] : []),
-					...(answer.toolCall ? [{ type: "toolCall", id: "call-look", name: "look", arguments: {} }] : [])],
+					...(answer.toolCall ? [{ type: "toolCall", id: "call-" + Date.now(), name: answer.toolCall, arguments: {} }] : [])],
 				stopReason, errorMessage: answer.error,
-				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+				usage: { input: 10, output: answer.length === "full" ? 1000 : 1, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 			const stream = ai.createAssistantMessageEventStream();
-			queueMicrotask(() => stream.push(answer.error
-				? { type: "error", reason: "error", error: message }
-				: { type: "done", reason: stopReason, message }));
+			const finish = () => stream.push(["error", "aborted"].includes(stopReason)
+				? { type: "error", reason: stopReason, error: message }
+				: { type: "done", reason: stopReason, message });
+			if (answer.hangs) options.signal.addEventListener("abort", finish);
+			else queueMicrotask(finish);
 			return stream;
 		},
 	});
@@ -148,7 +159,7 @@ async function openMain(cwd: string, sessionManager: SessionManager, withUI: boo
 async function withMain(
 	answers: ScriptedAnswer[],
 	run: (main: MainSession, reopen: () => Promise<MainSession>) => Promise<void>,
-	withUI = true,
+	{ withUI = true, settings = {} }: { withUI?: boolean; settings?: Record<string, unknown> } = {},
 ): Promise<void> {
 	const directory = mkdtempSync(join(tmpdir(), "pi-side-failed-chat-"));
 	const models = join(directory, "models.ts");
@@ -158,7 +169,7 @@ async function withMain(
 	try {
 		await withTemporaryAgentDir((cwd) =>
 			withLaunchArgs(["-e", models], async () => {
-				writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), JSON.stringify({ retry: { enabled: false } }));
+				writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), JSON.stringify({ retry: { enabled: false }, ...settings }));
 				let main = await openMain(cwd, SessionManager.create(cwd), withUI);
 				const close = async () => {
 					await main.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -218,6 +229,17 @@ function squashOf(...turns: Array<[role: "user" | "assistant", text: string]>): 
 	].join("\n");
 }
 
+/** Start again in the same main session and bring the side chat back. */
+async function closeAndAttach(main: MainSession, reopen: () => Promise<MainSession>): Promise<MainSession> {
+	main.press("\x1b[B", "\r");
+	await Bun.sleep(0);
+	const id = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/.exec(main.overlay())![0];
+	const reopened = await reopen();
+	await reopened.session.prompt(`/side-attach ${id}`);
+	expect(reopened.notices).toEqual([]);
+	return reopened;
+}
+
 afterEach(() => expect(script.answers, "Every scripted answer should have been used").toEqual([]));
 
 describe("a failed side chat is the user's concern", () => {
@@ -265,7 +287,7 @@ describe("a failed side chat is the user's concern", () => {
 
 	test("-s: once a retry succeeds, the main agent gets the clean result, once", async () => {
 		await withMain(
-			[{ text: "Let me look", toolCall: true }, { text: "Half an ans", error: OFFLINE }, { error: "terminated" }, { text: "The parser is fine" }],
+			[{ text: "Let me look", toolCall: "look" }, { text: "Half an ans", error: OFFLINE }, { error: "terminated" }, { text: "The parser is fine" }],
 			async (main) => {
 				await main.session.prompt("/side -s -m side audit the parser");
 				await failed(main);
@@ -326,14 +348,8 @@ describe("a failed side chat is the user's concern", () => {
 			const before = mainContext(first);
 			await first.session.prompt("/side -m side audit the parser");
 			await failed(first);
-			first.press("\x1b[B", "\r");
-			await Bun.sleep(0);
-			const id = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/.exec(first.overlay())![0];
-
-			const main = await reopen();
+			const main = await closeAndAttach(first, reopen);
 			expect(mainContext(main), "Closing Pi must not deliver the failure").toEqual(before);
-			await main.session.prompt(`/side-attach ${id}`);
-			expect(main.notices).toEqual([]);
 			expect(main.rows()).toMatch(new RegExp(`✗ /side.*failed[^]*Error: ${OFFLINE}`));
 			main.press("\x1b[B", "s", "r", "\x1b");
 			await Bun.sleep(30);
@@ -356,7 +372,166 @@ describe("a failed side chat is the user's concern", () => {
 				expect(main.errors).toEqual(['Model "no-such-model" not found in the live model catalog.']);
 				expect(mainContext(main)).toEqual(before);
 			},
-			false,
+			{ withUI: false },
 		);
+	});
+});
+
+/** Pi compacts only when there is more than the recent part it keeps, so these settings let a short test chat be compacted. */
+const COMPACTS = { compaction: { enabled: true, reserveTokens: 100, keepRecentTokens: 1 } };
+/** One for the inherited messages, one for the current turn. */
+const SUMMARIES = [{ text: "a summary" }, { text: "a summary" }];
+const TOO_LONG = "prompt is too long: 213462 tokens > 200000 maximum";
+const CUT_OFF = "Response was truncated before completion.";
+
+type Ending = {
+	answers: ScriptedAnswer[];
+	settings?: Record<string, unknown>;
+	/** What the user sees when it counts as a failure. */
+	error?: string;
+	/** Text that stays in the record as the answer to the message it followed. */
+	kept?: string;
+};
+
+const FAILURES: Record<string, Ending> = {
+	"an error after part of an answer": { answers: [{ text: "Half an ans", error: OFFLINE }], error: OFFLINE },
+	"an error after a tool call": { answers: [{ text: "Let me look", toolCall: "look" }, { error: OFFLINE }], error: OFFLINE },
+	"an error that Pi's own retry meets again": {
+		answers: [{ text: "Half an ans", error: "503 overloaded" }, { error: "503 overloaded" }],
+		settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
+		error: "503 overloaded",
+	},
+	"a prompt that is too long, with nothing to compact": { answers: [{ error: TOO_LONG }], error: TOO_LONG },
+	"a prompt that is too long after a tool call": { answers: [{ text: "Let me look", toolCall: "look" }, { error: TOO_LONG }], error: TOO_LONG },
+	"a prompt that is too long, whose compaction fails": { answers: [{ error: TOO_LONG }, { error: "no summary" }], settings: COMPACTS, error: TOO_LONG },
+	"a prompt that is still too long after compaction": { answers: [{ error: TOO_LONG }, ...SUMMARIES, { error: TOO_LONG }], settings: COMPACTS, error: TOO_LONG },
+	"an answer cut off at the output limit": { answers: [{ text: "First half", length: "full" }], error: CUT_OFF, kept: "First half" },
+	"a cut-off answer with nothing to compact": { answers: [{ text: "First half", length: "early" }], error: CUT_OFF, kept: "First half" },
+	"a cut-off answer whose compaction fails": { answers: [{ text: "First half", length: "early" }, { error: "no summary" }], settings: COMPACTS, error: CUT_OFF, kept: "First half" },
+	"an empty answer after a tool call": { answers: [{ text: "Let me look", toolCall: "look" }, {}], error: "Side chat returned no text response" },
+	"a tool that ends the run without an answer": { answers: [{ text: "Let me look", toolCall: "look" }, { toolCall: "finish" }], error: "Side chat returned no text response" },
+};
+
+const SUCCESSES: Record<string, Ending> = {
+	"a plain answer": { answers: [{ text: "The lexer is fine" }] },
+	"an answer after Pi's own retry": {
+		answers: [{ text: "Half an ans", error: "503 overloaded" }, { text: "The lexer is fine" }],
+		settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
+	},
+	"an answer after Pi compacted a prompt that was too long": { answers: [{ error: TOO_LONG }, ...SUMMARIES, { text: "The lexer is fine" }], settings: COMPACTS },
+	"an answer after Pi compacted a cut-off one": { answers: [{ text: "First half", length: "early" }, ...SUMMARIES, { text: "The lexer is fine" }], settings: COMPACTS },
+	"a tool that ends the run, called with the answer": { answers: [{ text: "The lexer is fine", toolCall: "finish" }] },
+};
+
+describe("every way a run can end", () => {
+	const firstTurn: Array<["user" | "assistant", string]> = [["user", "audit the parser"], ["assistant", "The parser is fine"]];
+	const mainGotIt = () => until(() => script.mainRequests.length > 0, "the main agent's turn");
+
+	for (const [name, { answers, settings, error, kept }] of Object.entries(FAILURES)) {
+		const keptTurn = kept ? [["assistant", kept] as ["assistant", string]] : [];
+
+		test(`${name}, with -s: only the user sees it, and a later answer arrives clean`, async () => {
+			await withMain([...answers, { text: "All fine" }], async (main) => {
+				const before = mainContext(main);
+				await main.session.prompt("/side -s -m side audit the parser");
+				await failed(main, error);
+				expect(mainContext(main), "The failure must not reach the main agent").toEqual(before);
+				expect(main.rows()).toMatch(/✗ \/side.*failed/);
+				expect(script.mainRequests).toEqual([]);
+
+				await main.steer("go on");
+				await mainGotIt();
+				expect(squashedText(main)).toBe(squashOf(["user", "audit the parser"], ...keptTurn, ["user", "go on"], ["assistant", "All fine"]));
+			}, { settings });
+		});
+
+		test(`${name}, on a second question: s and r stay off, also after Pi closed and the chat is attached`, async () => {
+			await withMain([{ text: "The parser is fine" }, ...answers, { text: "All fine" }], async (first, reopen) => {
+				const before = mainContext(first);
+				await first.session.prompt("/side -m side audit the parser");
+				await until(() => first.rows().includes("The parser is fine"), "the first answer");
+				await first.steer("and the lexer?");
+				const staysOff = async (main: MainSession) => {
+					await failed(main, error);
+					main.press("\x1b[B", "s", "r");
+					await Bun.sleep(30);
+					expect(main.rows()).not.toMatch(/s squash|r rebase/);
+					main.press("\r");
+					await Bun.sleep(0);
+					expect(main.overlay(), "The chat must show why it stopped").toContain(error!);
+					if (kept) expect(main.overlay(), "The cut-off text must stay readable").toContain(kept);
+					main.press("\x1b");
+					await Bun.sleep(0);
+					main.press("\x1b");
+					expect(mainContext(main), "The failure must not reach the main agent").toEqual(before);
+					expect([main.switchedTo, script.mainRequests]).toEqual([[], []]);
+				};
+				await staysOff(first);
+				const main = await closeAndAttach(first, reopen);
+				await staysOff(main);
+
+				await main.steer("go on");
+				await until(() => main.rows().includes("All fine"), "the answer");
+				main.press("\x1b[B", "s");
+				await mainGotIt();
+				const text = squashedText(main);
+				expect(text).toContain("All fine");
+				expect(text).not.toMatch(/Let me look|Half an ans|too long|503|ENOTFOUND|truncated/);
+				// Pi's own compaction leaves an attached chat with a summary instead of its first messages.
+				if (settings !== COMPACTS || kept)
+					expect(text).toBe(squashOf(...firstTurn, ["user", "and the lexer?"], ...keptTurn, ["user", "go on"], ["assistant", "All fine"]));
+			}, { settings });
+		});
+	}
+
+	for (const [name, { answers, settings }] of Object.entries(SUCCESSES))
+		test(`${name} counts as a success and arrives clean`, async () => {
+			await withMain(answers, async (main) => {
+				await main.session.prompt("/side -s -m side audit the lexer");
+				await mainGotIt();
+				expect(squashedText(main)).toBe(squashOf(["user", "audit the lexer"], ["assistant", "The lexer is fine"]));
+				expect(main.rows()).toMatch(/✓ \/side.*completed/);
+			}, { settings });
+		});
+
+	for (const [name, answer] of Object.entries({ "a request": { hangs: true }, "a request that already failed once": { error: "503 overloaded" } } as Record<string, ScriptedAnswer>))
+		test(`Pi closing during ${name} delivers nothing, and the attached chat shows no answer of the main agent`, async () => {
+			await withMain([answer], async (first, reopen) => {
+				const before = mainContext(first);
+				await first.session.prompt("/side -s -m side audit the parser");
+				await until(() => script.answers.length === 0, "the request");
+				const main = await closeAndAttach(first, reopen);
+				expect(main.rows()).not.toMatch(/main answer|s squash/);
+				if (answer.error) expect(main.rows()).toMatch(/✗ \/side.*failed[^]*Error: 503 overloaded/);
+				main.press("\x1b[B", "s", "r");
+				await Bun.sleep(30);
+				expect(mainContext(main)).toEqual(before);
+				expect([main.switchedTo, script.mainRequests]).toEqual([[], []]);
+			}, { settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 60_000 } } });
+		});
+
+	test("Pi closing after it refused the task for a missing login: the attached chat is failed, and gets its task with the next message", async () => {
+		await withMain([], async (first, reopen) => {
+			const before = mainContext(first);
+			await first.session.prompt("/side -m locked/side audit the parser");
+			await until(() => first.rows().includes("No API key found"), "the refusal");
+			const main = await closeAndAttach(first, reopen);
+			expect(main.rows(), "The main agent's own answer is not the side chat's").not.toContain("main answer");
+			expect(main.rows()).toMatch(/✗ \/side.*failed/);
+			main.press("\x1b[B", "s", "r", "\x1b");
+			await Bun.sleep(30);
+			expect(mainContext(main)).toEqual(before);
+			expect([main.switchedTo, script.mainRequests]).toEqual([[], []]);
+
+			// Pi resumes this chat on the main agent's model, so its answer reads like the main agent's.
+			await main.steer("go on");
+			await until(() => main.rows().includes("main answer"), "the answer");
+			main.press("\x1b[B", "s");
+			await until(() => script.mainRequests.length > 1, "the main agent's turn");
+			expect(squashedText(main).replace("scripted/main", "scripted/side")).toBe(
+				squashOf(["user", "audit the parser"], ["user", "go on"], ["assistant", "main answer"]),
+			);
+			expect(script.mainRequests[0], "The chat must get its task").toContain("concurrently with the main session. audit the parser");
+		});
 	});
 });

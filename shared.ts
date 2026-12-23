@@ -11,6 +11,7 @@ import type {
 export type { AgentSession, ExtensionAPI, ExtensionCommandContext };
 
 export type AgentMessage = ReturnType<typeof buildSessionContext>["messages"][number];
+export type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
 export type Model = NonNullable<ExtensionCommandContext["model"]>;
 export type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 export type Theme = ExtensionCommandContext["ui"]["theme"];
@@ -292,6 +293,15 @@ export class TimedConfirmation<Target> {
 
 // Persisted in session files under the extension's former name; renaming them would orphan existing sessions.
 export const MESSAGE_TYPE = "pi-user-agents";
+
+/**
+ * Side's own mark in a side chat's conversation: the try before it failed, so nothing said in it is an
+ * answer. It shows nowhere and is never delivered.
+ */
+export function failedTryMarker(): AgentMessage {
+	return { role: "custom", customType: MESSAGE_TYPE, content: "", display: false, timestamp: Date.now() };
+}
+
 export const DETACHED_ENTRY_TYPE = "pi-user-agents-detached";
 export const REBASED_ENTRY_TYPE = "pi-user-agents-rebased";
 export const ATTACHED_ENTRY_TYPE = "pi-user-agents-attached";

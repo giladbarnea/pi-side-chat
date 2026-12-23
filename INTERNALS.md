@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-23T10-00
+last_updated: 2026-12-23T11-00
 ---
 
 # Internals
@@ -28,7 +28,11 @@ Errors never take the `sendMessage` channel. A command that cannot start shows i
 
 ## Failed turns
 
-A turn that ends in an error, such as a lost connection after Pi's own retries, parks the agent like a finished turn: its child session is intact, so the next message continues the same conversation. The agent is `idle` with `error` set; its row and overlay read as failed until the next message clears the error. The user decides what to do about a failure, so the main agent never hears of one, with or without `-s`: `recordFailure` clears `pendingSquashMessage`, which withholds `s` and `r`, and nothing is sent. When a later turn succeeds, its result takes the usual path. Failed requests (`isFailedRequest`: an assistant message with `stopReason: "error"`, perhaps holding part of an answer) stay out of both the squashed text and the rebased conversation; the user's own messages stay in. A failed chat that is attached again comes back failed. The row is the user's sign: it stays under the editor, and the `+N more` line counts failed chats it hides. Pi can also reject a prompt before recording it, for example without a login. `promptChild` keeps that instruction and sends it ahead of the next message, so the chat still gets its task and the squashed record stays true. Only a failure outside a turn, such as one while creating the child session, ends the agent, because no usable session is left.
+A turn that ends in an error, such as a lost connection after Pi's own retries, parks the agent like a finished turn: its child session is intact, so the next message continues the same conversation. The agent is `idle` with `error` set; its row and overlay read as failed until the next message clears the error. The user decides what to do about a failure, so the main agent never hears of one, with or without `-s`: `recordFailure` clears `pendingSquashMessage`, which withholds `s` and `r`, and nothing is sent. When a later turn succeeds, its result takes the usual path.
+
+`runFailure` in `runner.ts` alone decides whether a run succeeded, for a live chat and for an attached one: its last request must have ended by itself and with text. An answer cut off at the output limit counts as failed, as in Pi's own print mode. The last request comes from the chat's own messages (`conversationMessages`, or the session file's branch on attach), never from `session.agent.state.messages` or `buildSessionContext()`: Pi takes a request that it retries, or that was too long or cut off, out of those, so an older answer comes last there, perhaps one inherited from the main agent.
+
+What a failed try said is no answer. Failed requests (`isFailedRequest`: an assistant message with `stopReason: "error"`, perhaps holding part of an answer) stay out of both the squashed text and the rebased conversation; the user's own messages stay in. For tries that ended without an error, such as an empty answer after a tool call, `recordFailure` leaves a marker (`failedTryMarker`) in the conversation, and the squashed text skips what was said before it. The text of a cut-off answer stays in, because "continue" builds on it. A failed chat that is attached again comes back failed. If Pi had refused its task, the file holds only what the chat inherited; the task then goes ahead of the next message. The row is the user's sign: it stays under the editor, and the `+N more` line counts failed chats it hides. Pi can also reject a prompt before recording it, for example without a login. `promptChild` keeps that instruction and sends it ahead of the next message, so the chat still gets its task and the squashed record stays true. Only a failure outside a turn, such as one while creating the child session, ends the agent, because no usable session is left.
 
 ## Squashed message format
 
@@ -38,7 +42,7 @@ The squashed text starts with this sentence:
 
 A plain `<user_agent>` tag follows it. The tag contains only the model and inherited-context attributes. Its body contains numbered `<user_message>` and `<assistant_response>` tags, indented by two spaces. The first user message contains the original task without the extension's internal process prefix.
 
-One selection rule builds the body. It keeps every user message. Before each next user message, it keeps only the latest assistant response. It applies the same rule after the final user message. A failed request clears the response before it, so a user message whose turn failed has none. Tool calls, thinking, tool results, and other message roles stay out.
+One selection rule builds the body. It keeps every user message. Before each next user message, it keeps only the latest assistant response. It applies the same rule after the final user message. A failed try has no response, except the text of a cut-off answer. Tool calls, thinking, tool results, and other message roles stay out.
 
 ## Rebase
 

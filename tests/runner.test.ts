@@ -1196,7 +1196,7 @@ describe("runChildTurns — main-context delivery", () => {
 			toolUses: 0,
 			turnCount: 0,
 			responseText: "",
-			conversationMessages: [],
+			conversationMessages: messages as unknown as AgentMessage[],
 			session,
 			finished: Promise.resolve(),
 		} satisfies RunningAgent;
@@ -1283,7 +1283,7 @@ describe("runChildTurns — main-context delivery", () => {
 			toolUses: 0,
 			turnCount: 0,
 			responseText: "",
-			conversationMessages: [],
+			conversationMessages: messages as unknown as AgentMessage[],
 			session,
 			finished: Promise.resolve(),
 		} satisfies RunningAgent;

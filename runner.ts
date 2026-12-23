@@ -33,6 +33,7 @@ import type {
 	AgentMessage,
 	AgentResultMessage,
 	AgentSession,
+	AssistantMessage,
 	ChildCompactionMessage,
 	ExtensionAPI,
 	ExtensionCommandContext,
@@ -49,6 +50,7 @@ import type { DispatchRecordData } from "./shared.js";
 import {
 	DISPATCH_ENTRY_TYPE,
 	errorMessage,
+	failedTryMarker,
 	formatModel,
 	formatModelLabel,
 	isFailedRequest,
@@ -650,10 +652,8 @@ async function runAgentLifecycle(
 			widget,
 		);
 		unsubscribe = subscribeToChildSession(session, runningAgent, widget);
-		const preamble = carriesDispatchPreamble(inheritedMessages)
-			? REFORK_DISPATCH_PREAMBLE
-			: DISPATCH_PREAMBLE;
-		await runChildTurns(pi, isShuttingDown, preamble + task, session, runningAgent, widget);
+		const instruction = backgroundInstruction(task, inheritedMessages);
+		await runChildTurns(pi, isShuttingDown, instruction, session, runningAgent, widget);
 	} catch (error) {
 		reportAgentFailure(runningAgent, widget, error);
 	} finally {
@@ -688,6 +688,9 @@ function recordFailure(runningAgent: RunningAgent, error: unknown): void {
 	runningAgent.error = message;
 	runningAgent.mainContextState = "separate";
 	runningAgent.pendingSquashMessage = undefined;
+	// A cut-off answer is real text that "continue" builds on; anything else said during a failed try is no answer.
+	if (lastRequest(runningAgent.conversationMessages)?.stopReason !== "length")
+		runningAgent.conversationMessages.push(failedTryMarker());
 }
 
 /**
@@ -747,6 +750,11 @@ const DISPATCH_PREAMBLES = [
 /** Whether a context already carries a dispatch preamble, so a dispatch from it is a fork of a fork. */
 function carriesDispatchPreamble(messages: readonly AgentMessage[]): boolean {
 	return messages.some((message) => dispatchTask(message) !== undefined);
+}
+
+/** What a background child is sent first: its task behind the preamble that fits what it inherited. */
+export function backgroundInstruction(task: string, inheritedMessages: readonly AgentMessage[]): string {
+	return (carriesDispatchPreamble(inheritedMessages) ? REFORK_DISPATCH_PREAMBLE : DISPATCH_PREAMBLE) + task;
 }
 
 /** The task of a user message that carries a dispatch preamble, or undefined for any other message. */
@@ -830,7 +838,7 @@ async function runTurnsUntilFailure(
 			continue;
 		}
 
-		const response = getFinalAssistantText(session);
+		const response = finalAnswer(runningAgent);
 		logSteering(runningAgent.id, "turn-prompt-resolved", {
 			responseLength: response.length,
 			messageCount: session.agent.state.messages.length,
@@ -1074,24 +1082,37 @@ export function subscribeToChildSession(
 	});
 }
 
-export function assistantText(message: Extract<AgentMessage, { role: "assistant" }>): string {
+export function assistantText(message: AssistantMessage): string {
 	return message.content
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)
 		.join("\n");
 }
 
-function getFinalAssistantText(session: AgentSession): string {
-	const assistantMessages = session.agent.state.messages.filter(
-		(message) => message.role === "assistant",
-	);
-	const lastMessage = assistantMessages.at(-1);
-	if (!lastMessage) throw new Error("Side chat finished without an assistant message");
-	if (lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted") {
-		throw new Error(lastMessage.errorMessage ?? `Side chat ${lastMessage.stopReason}`);
-	}
+export function lastRequest(messages: readonly AgentMessage[]): AssistantMessage | undefined {
+	return messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+}
 
-	const text = assistantText(lastMessage).trim();
-	if (!text) throw new Error("Side chat returned no text response");
-	return text;
+/**
+ * Why a run that ended with this request has no complete answer; undefined when it has one. The one
+ * place that decides whether a side chat succeeded, live or attached.
+ */
+export function runFailure(request: AssistantMessage | undefined): string | undefined {
+	if (!request) return "Side chat finished without an assistant message";
+	if (request.stopReason === "length") return "Response was truncated before completion.";
+	if (request.stopReason !== "stop" && request.stopReason !== "toolUse")
+		return request.errorMessage ?? `Side chat ${request.stopReason}`;
+	return assistantText(request).trim() ? undefined : "Side chat returned no text response";
+}
+
+/**
+ * The answer that ended the run; throws when it failed. Reads the chat's own messages, not the model's
+ * context: Pi takes failed and cut-off requests out of that one, which leaves an older answer last,
+ * perhaps the main agent's.
+ */
+function finalAnswer(runningAgent: RunningAgent): string {
+	const request = lastRequest(runningAgent.conversationMessages);
+	const failure = runFailure(request);
+	if (failure !== undefined) throw new Error(failure);
+	return assistantText(request!).trim();
 }

@@ -120,6 +120,8 @@ describe("squashed conversation selection", () => {
 
 		assert.deepEqual(select([user1, working, cutOff, user2, answer]), [user1, user2, answer]);
 		assert.deepEqual(select([user1, cutOff, answer, user2, cutOff]), [user1, answer, user2]);
+		const empty = { role: "assistant", content: [], stopReason: "stop" };
+		assert.deepEqual(select([user1, working, empty, user2, answer]), [user1, user2, answer], "An empty answer is a failed try too");
 	});
 
 	test("does not turn tool calls or thinking into assistant responses", () => {

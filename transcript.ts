@@ -42,8 +42,7 @@ export function selectSquashedMessages(messages: readonly AgentMessage[]): Squas
 	const selected: SquashedMessage[] = [];
 	let latestAssistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
 	for (const message of messages) {
-		// A failed request leaves its turn without an answer, so nothing partial passes for one.
-		if (isFailedRequest(message)) latestAssistant = undefined;
+		if (endsWithoutAnswer(message)) latestAssistant = undefined;
 		else if (message.role === "assistant" && roleMessageText(message).trim()) latestAssistant = message;
 		if (message.role !== "user") continue;
 		if (latestAssistant) selected.push(latestAssistant);
@@ -52,6 +51,13 @@ export function selectSquashedMessages(messages: readonly AgentMessage[]): Squas
 	}
 	if (latestAssistant) selected.push(latestAssistant);
 	return selected;
+}
+
+/** Whether a try ended here without an answer, so that nothing said earlier in it passes for one. */
+function endsWithoutAnswer(message: AgentMessage): boolean {
+	if (message.role === "custom") return message.customType === MESSAGE_TYPE;
+	if (message.role !== "assistant") return false;
+	return isFailedRequest(message) || (message.stopReason === "stop" && !roleMessageText(message).trim());
 }
 
 export function buildMessageDetails(agent: RunningAgent): AgentCommandDetails {

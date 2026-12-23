@@ -330,7 +330,7 @@ describe("runAttachedTurns — an attached agent binds, parks, then behaves like
 			toolUses: 0,
 			turnCount: 0,
 			responseText: "migration reviewed",
-			conversationMessages: [],
+			conversationMessages: session.agent.state.messages,
 			session,
 			finished: Promise.resolve(),
 		} satisfies RunningAgent;
