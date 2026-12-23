@@ -25,13 +25,16 @@
     "*.ts",
     "tool-render",
     "screenshots",
+    "CHANGELOG.md",
     "README.md",
     "PARSER_SPEC.md",
     "INTERNALS.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "bun test"
+    "test": "bun test",
+    "version": "perl -pi -e 's/^## Unreleased$/## $ENV{npm_new_version}/' CHANGELOG.md && npm run prepublishOnly && git add CHANGELOG.md",
+    "prepublishOnly": "! grep -n '^##[^#]' CHANGELOG.md | grep -vE ':## [0-9]+[.][0-9]+[.][0-9]+$'"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.10.0",
