@@ -23,6 +23,8 @@ type ScriptedAnswer = {
 	length?: "full" | "early";
 	/** Answer only when aborted. */
 	hangs?: boolean;
+	/** Answer once this resolves. */
+	after?: Promise<void>;
 };
 type Script = { answers: ScriptedAnswer[]; mainRequests: string[] };
 
@@ -57,7 +59,7 @@ export default function (pi) {
 				? { type: "error", reason: stopReason, error: message }
 				: { type: "done", reason: stopReason, message });
 			if (answer.hangs) options.signal.addEventListener("abort", finish);
-			else queueMicrotask(finish);
+			else void Promise.resolve(answer.after).then(finish);
 			return stream;
 		},
 	});
@@ -407,6 +409,23 @@ describe("every way a run can end", () => {
 	const FAILURE_WORDS = /Let me look|Half an ans|First half|too long|overloaded|ENOTFOUND|truncated|and the lexer/;
 	const mainGotIt = () => until(() => script.mainRequests.length > 0, "the main agent's turn");
 
+	/** Press s or r on a failed chat whose first answer was good: that turn goes in, and nothing of the failed try. */
+	const bringsInTheFirstTurn = async (main: MainSession, key: string, error: string, toolResults: string[] = []) => {
+		main.press("\x1b[B");
+		expect(main.rows()).toContain("s squash · r rebase");
+		main.press(key);
+		if (key === "s") {
+			await mainGotIt();
+			expect(squashedText(main)).toBe(squashOf(...firstTurn));
+			expect(script.mainRequests[0]).not.toMatch(FAILURE_WORDS);
+			expect(main.rows(), "The row keeps saying what failed").toContain(`Error: ${error}`);
+			expect(main.rows()).toContain("failed · squashed messages into context");
+			return;
+		}
+		expect(main.switchedTo).toHaveLength(1);
+		expect(rebasedTexts(main)).toEqual(["hello main", "main answer", "audit the parser", "The parser is fine", ...toolResults]);
+	};
+
 	for (const [name, { answers, settings, error, kept }] of Object.entries(FAILURES)) {
 		const compacted = answers.includes(SUMMARIES[0]!);
 		const keptTurn = kept ? [["assistant", kept] as ["assistant", string]] : [];
@@ -476,24 +495,84 @@ describe("every way a run can end", () => {
 						const main = attached ? await closeAndAttach(first, reopen) : first;
 						await failed(main, error);
 						expect(mainContext(main), "Nothing goes in before the user asks").toEqual(before);
-						main.press("\x1b[B");
 						// Pi's own compaction leaves an attached chat with a summary instead of its first answer.
 						if (attached && compacted) return;
-						expect(main.rows()).toContain("s squash · r rebase");
-						main.press(key);
-						if (key === "s") {
-							await mainGotIt();
-							expect(squashedText(main)).toBe(squashOf(...firstTurn));
-							expect(script.mainRequests[0]).not.toMatch(FAILURE_WORDS);
-							expect(main.rows(), "The row keeps saying what failed").toContain(`Error: ${error}`);
-							expect(main.rows()).toContain("failed · squashed messages into context");
-							return;
-						}
-						expect(main.switchedTo).toHaveLength(1);
-						expect(rebasedTexts(main)).toEqual(["hello main", "main answer", "audit the parser", "The parser is fine"]);
+						await bringsInTheFirstTurn(main, key, error!);
 					}, { settings });
 				});
 	}
+
+	for (const key of ["s", "r"])
+		for (const attached of [false, true]) {
+			const where = attached ? ", also once attached" : "";
+
+			test(`a message sent while the chat still answers, whose request fails: ${key} brings in the good answer before it${where}`, async () => {
+				const sent = Promise.withResolvers<void>();
+				await withMain([{ text: "The parser is fine", after: sent.promise }, { error: OFFLINE }], async (first, reopen) => {
+					await first.session.prompt("/side -m side audit the parser");
+					await until(() => script.answers.length === 1, "the first request");
+					await first.steer("and the lexer?");
+					sent.resolve();
+					await failed(first);
+					await bringsInTheFirstTurn(attached ? await closeAndAttach(first, reopen) : first, key, OFFLINE);
+				});
+			});
+
+			test(`a good answer beside a tool that ended the run, then a failure: ${key} brings in that answer${where}`, async () => {
+				await withMain([{ text: "The parser is fine", toolCall: "finish" }, { error: OFFLINE }], async (first, reopen) => {
+					await first.session.prompt("/side -m side audit the parser");
+					await until(() => first.rows().includes("The parser is fine") && first.rows().includes("idle"), "the first answer");
+					await first.steer("and the lexer?");
+					await failed(first);
+					await bringsInTheFirstTurn(attached ? await closeAndAttach(first, reopen) : first, key, OFFLINE, ["done"]);
+				});
+			});
+		}
+
+	test("a message that Pi refuses after a good answer: s brings in that answer, and still does once the chat goes on", async () => {
+		process.env.SIDE_TEST_LOGIN = "local-test-only";
+		try {
+			await withMain([{ text: "The parser is fine", toolCall: "finish" }, { text: "The lexer is fine" }], async (main) => {
+				await main.session.prompt("/side -m locked/side audit the parser");
+				await until(() => main.rows().includes("The parser is fine") && main.rows().includes("idle"), "the first answer");
+				delete process.env.SIDE_TEST_LOGIN;
+				await main.session.modelRuntime.refreshProviderAvailability("locked", new AbortController().signal);
+				await main.steer("and the lexer?");
+				await until(() => main.rows().includes("No API key found"), "the refusal");
+				main.press("\x1b[B");
+				expect(main.rows()).toContain("s squash · r rebase");
+				main.press("\x1b");
+				process.env.SIDE_TEST_LOGIN = "local-test-only";
+				await main.session.modelRuntime.refreshProviderAvailability("locked", new AbortController().signal);
+				await main.steer("go on");
+				await until(() => main.rows().includes("The lexer is fine"), "the answer");
+				main.press("\x1b[B", "s");
+				await mainGotIt();
+				expect(squashedText(main).replace("locked/side", "scripted/side")).toBe(
+					squashOf(...firstTurn, ["user", "and the lexer?"], ["user", "go on"], ["assistant", "The lexer is fine"]),
+				);
+			});
+		} finally {
+			delete process.env.SIDE_TEST_LOGIN;
+		}
+	});
+
+	test("a message sent during a tool call, whose request fails: what the chat said beside the tool is no answer, also once attached", async () => {
+		const sent = Promise.withResolvers<void>();
+		await withMain([{ text: "Let me look", toolCall: "look", after: sent.promise }, { error: OFFLINE }], async (first, reopen) => {
+			await first.session.prompt("/side -m side audit the parser");
+			await until(() => script.answers.length === 1, "the first request");
+			await first.steer("and the lexer?");
+			sent.resolve();
+			await failed(first);
+			first.press("\x1b[B");
+			expect(first.rows()).not.toMatch(/s squash|r rebase/);
+			first.press("\x1b");
+			const main = await closeAndAttach(first, reopen);
+			main.press("\x1b[B");
+			expect(main.rows()).not.toMatch(/s squash|r rebase/);
+		});
+	});
 
 	for (const [name, { answers, settings }] of Object.entries(SUCCESSES))
 		test(`${name} counts as a success and arrives clean`, async () => {

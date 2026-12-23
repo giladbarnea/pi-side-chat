@@ -39,6 +39,7 @@ import type {
 	ExtensionCommandContext,
 	HerdrScope,
 	InteractivePlace,
+	LastAnswer,
 	Model,
 	ParsedAgentCommand,
 	RebaseDelivery,
@@ -687,9 +688,12 @@ function recordFailure(runningAgent: RunningAgent, error: unknown): void {
 	runningAgent.completedAt = Date.now();
 	runningAgent.error = message;
 	runningAgent.mainContextState = "separate";
+	runningAgent.lastAnswer = findLastAnswer(runningAgent);
 	runningAgent.pendingSquashMessage = runningAgent.lastAnswer?.message;
-	// A cut-off answer is real text that "continue" builds on; anything else said during a failed try is no answer.
-	if (lastRequest(runningAgent.conversationMessages)?.stopReason !== "length")
+	// Pi recorded nothing of a message it refused, so the last answer still stands. A cut-off answer is real
+	// text that "continue" builds on. Anything else said during a failed try is no answer.
+	const refused = runningAgent.unsentInstruction !== undefined;
+	if (!refused && lastRequest(runningAgent.conversationMessages)?.stopReason !== "length")
 		runningAgent.conversationMessages.push(failedTryMarker());
 }
 
@@ -859,7 +863,6 @@ async function runTurnsUntilFailure(
 			return;
 		}
 		runningAgent.pendingSquashMessage = resultMessage;
-		runningAgent.lastAnswer = { message: resultMessage, messageCount: runningAgent.conversationMessages.length };
 		if (isShuttingDown()) return;
 		runningAgent.status = "idle";
 		logSteering(runningAgent.id, "agent-idle", { turnCount: runningAgent.turnCount });
@@ -1109,6 +1112,48 @@ export function runFailure(request: AssistantMessage | undefined): string | unde
 	if (request.stopReason !== "stop" && request.stopReason !== "toolUse")
 		return request.errorMessage ?? `Side chat ${request.stopReason}`;
 	return assistantText(request).trim() ? undefined : "Side chat returned no text response";
+}
+
+/**
+ * What s and r still bring in after a failure, live or attached: the conversation up to the last
+ * complete answer, also when the failure came later in the same run.
+ */
+export function findLastAnswer(agent: RunningAgent): LastAnswer | undefined {
+	const messages = agent.conversationMessages;
+	const index = messages.findLastIndex((_message, candidate) => isAnswer(messages, candidate));
+	if (index === -1) return undefined;
+	const messageCount = nextStep(messages, index);
+	const answered = {
+		...agent,
+		conversationMessages: messages.slice(0, messageCount),
+		responseText: assistantText(messages[index] as AssistantMessage).trim(),
+	};
+	return { message: buildAgentResultMessage(answered, { display: false }), messageCount };
+}
+
+/**
+ * Whether the message is a complete answer, not something said beside a tool call before more work.
+ * A tool can end a run too. Then nothing follows its result, or a user message that is newer than
+ * the result; one sent during the tool call is older.
+ */
+function isAnswer(messages: readonly AgentMessage[], index: number): boolean {
+	const message = messages[index]!;
+	if (message.role !== "assistant" || runFailure(message) !== undefined) return false;
+	if (message.stopReason === "stop") return true;
+	const nextIndex = nextStep(messages, index);
+	const next = messages[nextIndex];
+	if (next === undefined) return true;
+	// Pi stamps its own system message when it sends the user's, so that one is newer.
+	const between = messages.slice(index + 1, nextIndex).filter((candidate) => candidate.role !== "system");
+	return next.role === "user" && between.every((candidate) => candidate.timestamp < next.timestamp);
+}
+
+/** The index of the user message or model request that follows this message, or the end. */
+function nextStep(messages: readonly AgentMessage[], index: number): number {
+	const next = messages.findIndex(
+		(message, candidate) => candidate > index && (message.role === "user" || message.role === "assistant"),
+	);
+	return next === -1 ? messages.length : next;
 }
 
 /**

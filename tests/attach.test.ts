@@ -258,6 +258,32 @@ describe("buildAttachedAgent — an idle, steerable row rebuilt from the child's
 		}
 	});
 
+	test("an answer beside a tool that ended the run stays squashable when the tools changed before the next, failed message", () => {
+		const { sessionManager, sessionDirectory } = reopenedChildSession([
+			...inherited,
+			dispatched[0]!,
+			{
+				role: "assistant",
+				content: [{ type: "text", text: "migration reviewed" }, { type: "toolCall", id: "call-1", name: "finish", arguments: {} }],
+				timestamp: 4,
+				stopReason: "toolUse",
+			},
+			{ role: "toolResult", toolCallId: "call-1", toolName: "finish", content: [], isError: false, timestamp: 5 },
+			// Pi writes the tool change ahead of the user's message, and later.
+			{ role: "system", content: "", toolsAdded: [], timestamp: 7 },
+			{ role: "user", content: "and the rollback?", timestamp: 6 },
+			{ role: "assistant", content: [], timestamp: 8, stopReason: "error", errorMessage: "offline" },
+		] as unknown as AgentMessage[]);
+		try {
+			const agent = buildAttachedAgent(7, sessionManager, model);
+
+			expect(agent.error).toBe("offline");
+			expect(agent.pendingSquashMessage?.content).toContain("migration reviewed");
+		} finally {
+			rmSync(sessionDirectory, { recursive: true, force: true });
+		}
+	});
+
 	test("a child without a dispatch boundary attaches whole: full context, first prompt as task, no fast-forward base", () => {
 		const { sessionManager, sessionDirectory } = reopenedChildSession(inherited);
 		try {
