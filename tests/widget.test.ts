@@ -876,6 +876,20 @@ describe("UserAgentWidget idle (turn-complete, alive) agents", () => {
 		}
 	});
 
+	test("failed chats below the last visible row still show, in red, in the count of hidden rows", () => {
+		const sibling = (number: number, error?: string) =>
+			({ ...buildIdleHarness().agent, id: `user-${number}`, startedAt: Date.now() + number, error }) satisfies RunningAgent;
+		const lastLine = (siblings: RunningAgent[]) => {
+			const harness = buildIdleHarness(undefined, noRebase, siblings);
+			return { text: harness.widgetComponent().render(120).at(-1), colors: harness.foregroundCalls };
+		};
+
+		expect(lastLine([2, 3, 4, 5].map((number) => sibling(number))).text).toBe("└─ +2 more");
+		const { text, colors } = lastLine([sibling(2, "visible"), sibling(3), sibling(4, "hidden"), sibling(5)]);
+		expect(text).toBe("└─ +2 more · ✗ 1 failed");
+		expect(colors).toContainEqual({ color: "error", text: "✗ 1 failed" });
+	});
+
 	test("draws a failed snapshot's Error line in the theme's error color", () => {
 		const truecolor: Record<string, string> = { error: "224;108;117", dim: "74;80;90", muted: "118;118;118" };
 		const theme = {

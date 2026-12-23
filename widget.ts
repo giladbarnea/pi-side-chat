@@ -757,11 +757,13 @@ export class UserAgentWidget {
 			lines.push(...this.renderAgentEntry(entry.agent, connector, indent, selected, width, theme));
 		}
 
-		const hiddenCount = entries.length - (start + renderedEntries.length);
-		if (hiddenCount > 0) {
+		const hidden = entries.slice(start + renderedEntries.length);
+		if (hidden.length > 0) {
+			const failedCount = hidden.filter((entry) => agentFailed(entry.agent)).length;
+			const failed = failedCount > 0 ? `${theme.fg("dim", " · ")}${theme.fg("error", `✗ ${failedCount} failed`)}` : "";
 			lines.push(
 				truncateToWidth(
-					`${theme.fg("dim", "└─")} ${theme.fg("dim", `+${hiddenCount} more`)}`,
+					`${theme.fg("dim", "└─")} ${theme.fg("dim", `+${hidden.length} more`)}${failed}`,
 					width,
 				),
 			);
