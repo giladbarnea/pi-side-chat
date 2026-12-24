@@ -1453,6 +1453,8 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 		options: Parameters<typeof buildHarness>[1] & { past?: AgentMessage[] } = {},
 	): Promise<void> {
 		await withTemporaryAgentDir(async (cwd) => {
+			// Without a retry, a broken-off message stays the newest one.
+			writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), JSON.stringify({ retry: { enabled: false } }));
 			const streams: AssistantMessageEventStream[] = [];
 			const answer = (stopReason: AssistantMessage["stopReason"], content: AssistantMessage["content"]): AssistantMessage => ({
 				role: "assistant", api: "streaming-api", provider: "streaming", model: "test", content, stopReason, timestamp: Date.now(),
@@ -1549,6 +1551,40 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 			stream.push({ type: "error", reason: "error", error: { ...message, stopReason: "error", errorMessage: "connection lost" } });
 			await showsRow(child, "Bash ready: git rem");
 			expect(child.text().match(/git rem/g)).toHaveLength(1);
+		});
+	});
+
+	const OWN_ROWS: ToolCallSpec[] = [
+		{ id: "own", name: "read", arguments: { path: "/src/app.ts" } },
+		{ id: "own", name: "edit", arguments: { path: "/src/app.ts" } },
+		{ id: "own", name: "write", arguments: { path: "/src/app.ts", content: "one" } },
+		{ id: "own", name: "grep", arguments: { pattern: "app.ts" } },
+		{ id: "own", name: "bash", arguments: { command: "cat app.ts" } },
+		{ id: "own", name: "deploy_service", arguments: { file: "app.ts" } },
+	];
+
+	test.each(OWN_ROWS)("Side's own $name row says \"no result\" only once none can come (#45)", (call) => {
+		const harness = buildHarness([assistantCalls(call)], { status: "running" });
+		expect(harness.text()).toContain("app.ts");
+		expect(harness.text()).not.toContain("no result");
+		expect(harness.text()).not.toMatch(/·\s*$/m);
+
+		// Pi was killed while the tool ran, and the user went on.
+		harness.agent.conversationMessages.push({ role: "user", content: "Go on", timestamp: 3 });
+		expect(harness.text()).toContain("no result");
+
+		harness.agent.conversationMessages.pop();
+		harness.agent.status = "idle";
+		expect(harness.text()).toContain("no result");
+	});
+
+	test("Side's own row says \"no result\" once its input broke off, not while it is written (#45)", async () => {
+		await withStreamingChild(async (child) => {
+			const { message, stream, write } = child;
+			write("toolcall_start", () => message.content.push({ type: "toolCall", id: "call-1", name: "read", arguments: { path: "/src/app.ts" } }));
+			await showsRow(child, "● Read /src/app.ts");
+			stream.push({ type: "error", reason: "error", error: { ...message, stopReason: "error", errorMessage: "connection lost" } });
+			await showsRow(child, "● Read /src/app.ts · no result");
 		});
 	});
 
