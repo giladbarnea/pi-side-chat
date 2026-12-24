@@ -68,7 +68,7 @@ export function indexToolMessages(messages: readonly TranscriptMessage[]): ToolI
 }
 
 /**
- * Render one historical tool call, with its stored result when there is one.
+ * Render one tool call, with its stored result when there is one. `pending`: a result can still arrive.
  *
  * Every returned line fits `width` and contains no newline, because the overlay hard-cuts
  * lines instead of wrapping them.
@@ -78,12 +78,13 @@ export function renderToolCall(
 	result: ToolResultLike | undefined,
 	width: number,
 	theme: RenderTheme,
+	pending = false,
 ): string[] {
 	if (width <= 0) return [];
 	const args = call.arguments ?? {};
 	const lines = isFirstClassTool(call.name)
-		? renderFirstClassTool(call.name, args, result, theme, width)
-		: renderGenericTool(call.name, args, result, theme, width);
+		? renderFirstClassTool(call.name, args, result, theme, width, pending)
+		: renderGenericTool(call.name, args, result, theme, width, pending);
 	return lines.map((line) => truncateToWidth(line, width));
 }
 

@@ -849,7 +849,8 @@ export class AgentViewer implements Component {
 						const call = part as ToolCallPart;
 						const result = toolIndex.resultByCallId.get(call.id);
 						const rendered =
-							this.richToolLines(call, result, width) ?? renderToolCall(call, result, width, th);
+							this.richToolLines(call, result, width) ??
+							renderToolCall(call, result, width, th, this.awaitsResults(message));
 						for (const line of rendered) toolLines.push(line);
 					}
 				}
@@ -878,6 +879,14 @@ export class AgentViewer implements Component {
 			default:
 				return [];
 		}
+	}
+
+	/** Whether calls in this message can still get results: the model is writing it, or nothing but results came after it. */
+	private awaitsResults(message: AssistantMessage): boolean {
+		if (!isLiveAgent(this.agent)) return false;
+		if (message === this.agent.streamingMessage) return true;
+		if (message.stopReason === "error" || message.stopReason === "aborted") return false;
+		return this.agent.conversationMessages.findLast(({ role }) => role !== "toolResult") === message;
 	}
 
 	/** A live child's row, drawn by the renderer installed in its session; undefined keeps the overlay's own view. */
