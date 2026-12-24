@@ -49,7 +49,7 @@ A side chat forks off with the current conversation as its memory and gets to wo
 
 [![The side chats widget under the editor](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/below-editor-widget-2.png)](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/below-editor-widget-2.png)
 
-[![The side chat overlay over the main conversation, with its squash, rebase and detach keys](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay-2.png)](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay-2.png)
+[![The side chat overlay over the main conversation, with its squash and detach keys](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay-2.png)](https://raw.githubusercontent.com/giladbarnea/pi-side-chat/main/screenshots/overlay-2.png)
 
 ---
 
