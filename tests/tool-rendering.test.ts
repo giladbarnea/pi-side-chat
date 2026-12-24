@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type AssistantMessage, type AssistantMessageEventStream, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
@@ -20,6 +22,7 @@ import {
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { renderActivity } from "../agent-viewer.ts";
+import { subscribeToChildSession } from "../runner.ts";
 import type { AgentMessage, AgentStatus, RunningAgent, Theme, UIContext } from "../shared.js";
 import { UserAgentWidget } from "../widget.ts";
 import { withTemporaryAgentDir } from "./agent-dir.ts";
@@ -387,22 +390,6 @@ describe("overlay tool rendering — the raw transcript is gone", () => {
 		expect(widgetText).not.toContain(JSON_OBJECT_HEAD);
 		expect(widgetText).toContain("grep");
 		expect(widgetText).toContain("TODO");
-	});
-
-	test("the live activity row inside the overlay renders Markdown", () => {
-		const call = assistantCalls({
-			id: "call-bash",
-			name: "bash",
-			arguments: { command: "git remote -v" },
-		});
-		const rows = buildHarness([call], {
-			status: "running",
-			latestFinalizedMessage: call,
-		}).rows();
-		const activity = rows.at(-1) ?? "";
-
-		expect(activity).toContain("▍ bash $ git remote -v");
-		expect(activity).not.toContain("`bash`");
 	});
 });
 
@@ -1444,6 +1431,145 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 				session.dispose();
 			}
 		});
+	});
+
+	/** Like Pretty Bash: the row shows whatever of the command has arrived. */
+	const statefulBash: ToolRendererResolver = (name, next) => name === "bash" ? {
+		renderCall: (args: { command?: string }, _theme, context) =>
+			new Text(`Bash ${context.executionStarted ? "started" : context.argsComplete ? "ready" : "writing"}${context.expanded ? " expanded" : ""}: ${args.command ?? ""}`, 0, 0),
+		renderResult: (result, options) =>
+			new Text(`${options.isPartial ? "running" : "done"}: ${result.content[0]?.type === "text" ? result.content[0].text.trim() : ""}`, 0, 0),
+	} : next();
+
+	/** A real child whose model writes its answer one step at a time, watched through the open overlay. */
+	async function withStreamingChild(
+		run: (child: Harness & {
+			message: AssistantMessage;
+			stream: AssistantMessageEventStream;
+			/** Change the message as a provider does, and send the event. */
+			write(type: string, change?: () => void): void;
+			cwd: string;
+		}) => Promise<void>,
+		options: Parameters<typeof buildHarness>[1] & { past?: AgentMessage[] } = {},
+	): Promise<void> {
+		await withTemporaryAgentDir(async (cwd) => {
+			const streams: AssistantMessageEventStream[] = [];
+			const answer = (stopReason: AssistantMessage["stopReason"], content: AssistantMessage["content"]): AssistantMessage => ({
+				role: "assistant", api: "streaming-api", provider: "streaming", model: "test", content, stopReason, timestamp: Date.now(),
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			});
+			const session = await childSessionWithRenderer(cwd, statefulBash, (pi) => pi.registerProvider("streaming", {
+				api: "streaming-api", baseUrl: "http://127.0.0.1:9", apiKey: "local-test-only",
+				models: [{ id: "test", name: "test", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1000 }],
+				streamSimple: () => {
+					const stream = createAssistantMessageEventStream();
+					if (streams.push(stream) > 1) stream.push({ type: "done", reason: "stop", message: answer("stop", [{ type: "text", text: "All done." }]) });
+					return stream;
+				},
+			}));
+			const model = session.modelRuntime.getModel("streaming", "test");
+			if (!model) throw new Error("Fixture defect: the streaming model did not load");
+			await session.setModel(model);
+			const harness = buildHarness([...(options.past ?? [])], { ...options, session, status: "running" });
+			const unsubscribe = subscribeToChildSession(session, harness.agent, { update: () => undefined } as unknown as UserAgentWidget);
+			const prompt = session.prompt("check the remotes");
+			try {
+				await until(() => streams.length === 1, "the model request");
+				const stream = streams[0]!;
+				const message = answer("toolUse", []);
+				const write = (type: string, change?: () => void) => {
+					change?.();
+					stream.push({ type, contentIndex: message.content.length - 1, delta: "", content: "", toolCall: message.content.at(-1), partial: message } as never);
+				};
+				write("start");
+				await run({ ...harness, message, stream, write, cwd });
+			} finally {
+				await session.abort();
+				await prompt.catch(() => undefined);
+				unsubscribe();
+				session.dispose();
+			}
+		});
+	}
+
+	async function until(condition: () => boolean, what: string | (() => string)): Promise<void> {
+		for (let wait = 0; wait < 300 && !condition(); wait += 1) await Bun.sleep(10);
+		if (!condition()) throw new Error(`Timed out waiting for ${typeof what === "string" ? what : what()}`);
+	}
+
+	const showsRow = (child: Harness, row: string) =>
+		until(() => child.rows().includes(row), () => `the row "${row}" in:\n${child.text()}`);
+	const bashCall = (command?: string) => ({ type: "toolCall" as const, id: "call-1", name: "bash", arguments: command === undefined ? {} : { command } });
+
+	test("a call has its row while the model still writes its input, and the row grows with it (#45)", async () => {
+		await withStreamingChild(async (child) => {
+			const { message, write } = child;
+			write("text_start", () => message.content.push({ type: "text", text: "Let me" }));
+			await showsRow(child, "Let me");
+			write("text_delta", () => { message.content[0] = { type: "text", text: "Let me look." }; });
+			write("toolcall_start", () => message.content.push(bashCall()));
+			await showsRow(child, "Bash writing:");
+			expect(child.rows()).toContain("Let me look.");
+			write("toolcall_delta", () => Object.assign(message.content[1]!, bashCall("git remote")));
+			await showsRow(child, "Bash writing: git remote");
+			child.press(CTRL_O);
+			write("toolcall_delta", () => Object.assign(message.content[1]!, bashCall("git remote -v")));
+			await showsRow(child, "Bash writing expanded: git remote -v");
+			expect(child.text().match(/git remote/g), "Expected the command in its row and nowhere else").toHaveLength(1);
+			expect(child.text()).not.toContain("▍");
+		});
+	});
+
+	test("a running call shows once, in its own row (#45)", async () => {
+		await withStreamingChild(async (child) => {
+			const { message, stream, write } = child;
+			const command = "echo FIRST; until [ -e gate ]; do sleep 0.02; done; echo LAST";
+			write("toolcall_start", () => message.content.push(bashCall()));
+			write("toolcall_end", () => Object.assign(message.content[0]!, bashCall(command)));
+			stream.push({ type: "done", reason: "toolUse", message });
+			await showsRow(child, "running: FIRST");
+			expect(child.rows().filter((row) => row !== "───" && !row.startsWith("[")), "Expected the prompt, the call and its output").toEqual([
+				"check the remotes",
+				`Bash started: ${command}`,
+				"running: FIRST",
+			]);
+			writeFileSync(join(child.cwd, "gate"), "");
+			await showsRow(child, "All done.");
+			expect(child.text()).toContain("done: FIRST");
+			expect(child.text()).not.toContain("▍");
+		});
+	});
+
+	test("a call whose input breaks off keeps one row (#45)", async () => {
+		await withStreamingChild(async (child) => {
+			const { message, stream, write } = child;
+			write("toolcall_start", () => message.content.push(bashCall("git rem")));
+			await showsRow(child, "Bash writing: git rem");
+			stream.push({ type: "error", reason: "error", error: { ...message, stopReason: "error", errorMessage: "connection lost" } });
+			await showsRow(child, "Bash ready: git rem");
+			expect(child.text().match(/git rem/g)).toHaveLength(1);
+		});
+	});
+
+	test("redraw cost: a message being written draws neither the transcript above it nor an extra frame", async () => {
+		const drawn: string[] = [];
+		const theme = identityTheme();
+		theme.fg = (_color, text) => { drawn.push(text); return text; };
+		let requestedFrames = 0;
+		await withStreamingChild(async (child) => {
+			const { message, write } = child;
+			write("toolcall_start", () => message.content.push(bashCall("echo")));
+			await showsRow(child, "Bash writing: echo");
+			expect(child.text()).toContain("line 1 of app.ts");
+			drawn.length = 0;
+			requestedFrames = 0;
+			for (let step = 1; step <= 5; step += 1) {
+				write("toolcall_delta", () => Object.assign(message.content[0]!, bashCall(`echo ${"x".repeat(step)}`)));
+				await showsRow(child, `Bash writing: echo ${"x".repeat(step)}`);
+			}
+			expect(drawn.filter((text) => text.includes("of app.ts"))).toEqual([]);
+			expect(requestedFrames).toBe(0);
+		}, { theme, past: readTranscript(), requestRender: () => { requestedFrames += 1; } });
 	});
 
 	test("with only Pi's built-in bash renderer, a live bash row keeps the overlay's own view", async () => {
