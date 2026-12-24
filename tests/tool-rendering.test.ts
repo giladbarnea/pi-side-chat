@@ -1461,8 +1461,9 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 			const session = await childSessionWithRenderer(cwd, statefulBash, (pi) => pi.registerProvider("streaming", {
 				api: "streaming-api", baseUrl: "http://127.0.0.1:9", apiKey: "local-test-only",
 				models: [{ id: "test", name: "test", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1000 }],
-				streamSimple: () => {
+				streamSimple: (_model, _context, requestOptions) => {
 					const stream = createAssistantMessageEventStream();
+					requestOptions?.signal?.addEventListener("abort", () => stream.push({ type: "error", reason: "aborted", error: answer("aborted", []) }));
 					if (streams.push(stream) > 1) stream.push({ type: "done", reason: "stop", message: answer("stop", [{ type: "text", text: "All done." }]) });
 					return stream;
 				},
@@ -1557,18 +1558,25 @@ describe("overlay tool rendering — a live child's installed renderers", () => 
 		theme.fg = (_color, text) => { drawn.push(text); return text; };
 		let requestedFrames = 0;
 		await withStreamingChild(async (child) => {
+			// The widget under the editor asks for frames on its own clock; count only what drawing asks for.
+			let framesFromDrawing = 0;
+			const draw = () => {
+				const before = requestedFrames;
+				const rows = child.rows();
+				framesFromDrawing += requestedFrames - before;
+				return rows;
+			};
 			const { message, write } = child;
 			write("toolcall_start", () => message.content.push(bashCall("echo")));
 			await showsRow(child, "Bash writing: echo");
 			expect(child.text()).toContain("line 1 of app.ts");
 			drawn.length = 0;
-			requestedFrames = 0;
 			for (let step = 1; step <= 5; step += 1) {
 				write("toolcall_delta", () => Object.assign(message.content[0]!, bashCall(`echo ${"x".repeat(step)}`)));
-				await showsRow(child, `Bash writing: echo ${"x".repeat(step)}`);
+				await until(() => draw().includes(`Bash writing: echo ${"x".repeat(step)}`), `input step ${step}`);
 			}
 			expect(drawn.filter((text) => text.includes("of app.ts"))).toEqual([]);
-			expect(requestedFrames).toBe(0);
+			expect(framesFromDrawing).toBe(0);
 		}, { theme, past: readTranscript(), requestRender: () => { requestedFrames += 1; } });
 	});
 

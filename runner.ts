@@ -1059,8 +1059,12 @@ export function subscribeToChildSession(
 			});
 		const finalizedMessageUpdate =
 			event.type === "message_update" && event.assistantMessageEvent.type.endsWith("_end");
-		if (event.type === "message_end")
+		if (event.type === "message_update" && event.message.role === "assistant")
+			runningAgent.streamingMessage = event.message;
+		if (event.type === "message_end") {
+			runningAgent.streamingMessage = undefined;
 			runningAgent.conversationMessages.push(structuredClone(event.message));
+		}
 		if (finalizedMessageUpdate || event.type === "message_end")
 			runningAgent.latestFinalizedMessage = structuredClone(event.message);
 		if (
