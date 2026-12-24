@@ -2,6 +2,11 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- Fixed: after a failure, `s` and `r` also bring in a good answer from earlier in the same run.
+- Fixed: a side chat that you bring back with `/side-attach` keeps the messages from before Pi compacted it, both halves of a cut-off answer, and its own model.
+
 ## 0.0.33
 
 - Breaking: Side now needs Pi 1.10 or newer.

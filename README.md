@@ -117,7 +117,9 @@ The full grammar is in [PARSER_SPEC.md](PARSER_SPEC.md); design notes on deliver
 ### Works well with
 
 - [`@giladbarnea/pi-simple-team`](https://github.com/giladbarnea/pi-simple-team): Simple Team gives your agent teammates; Side gives you side chats. While a side chat is live, its team calls draw with Simple Team's own renderers in the overlay.
-- [`@giladbarnea/pi-pretty-bash`](https://github.com/giladbarnea/pi-pretty-bash), [`@giladbarnea/pi-wake`](https://github.com/giladbarnea/pi-wake), [`@giladbarnea/pi-self-context-meter`](https://github.com/giladbarnea/pi-self-context-meter), [`@giladbarnea/pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm) and [`@giladbarnea/pi-self-edit-context`](https://github.com/giladbarnea/pi-self-edit-context): while a side chat is live, their rows draw in the overlay as in your main transcript.
+- [`@giladbarnea/pi-pretty-bash`](https://github.com/giladbarnea/pi-pretty-bash), [`@giladbarnea/pi-pretty-codemode`](https://github.com/giladbarnea/pi-pretty-codemode), [`@giladbarnea/pi-wake`](https://github.com/giladbarnea/pi-wake), [`@giladbarnea/pi-self-context-meter`](https://github.com/giladbarnea/pi-self-context-meter), [`@giladbarnea/pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm) and [`@giladbarnea/pi-self-edit-context`](https://github.com/giladbarnea/pi-self-edit-context): while a side chat is live, their rows draw in the overlay as in your main transcript.
+- [`@giladbarnea/pi-context-auto-heads-up`](https://github.com/giladbarnea/pi-context-auto-heads-up): side chats don't move the main agent's context, so they don't bring its next heads-up closer.
+- [`@giladbarnea/pi-time-sense`](https://github.com/giladbarnea/pi-time-sense): a side chat keeps the clock of the session you dispatched it from.
 
 ---
 
