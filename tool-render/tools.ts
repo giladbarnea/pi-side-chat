@@ -44,12 +44,13 @@ export function isFirstClassTool(name: string): name is FirstClassTool {
 
 type ToolArgs = Record<string, unknown>;
 
-/** Every renderer receives the same inputs. `result` is absent for a call that never finished. */
+/** Every renderer receives the same inputs. `result` is absent for a call that never finished, or is still `pending`. */
 type ToolRenderer = (
 	args: ToolArgs,
 	result: ToolResultLike | undefined,
 	theme: RenderTheme,
 	width: number,
+	pending: boolean,
 ) => string[];
 
 // --- shared building blocks --------------------------------------------------------------
@@ -93,16 +94,17 @@ function previewRows(
 	return rows;
 }
 
-/** A call whose result never arrived: the agent was aborted or is still in flight. */
-function unfinished(call: string, theme: RenderTheme): string {
+/** A call without a result. It says so once none can arrive; a `pending` one is still being written or runs. */
+function unfinished(call: string, theme: RenderTheme, pending: boolean): string {
+	if (pending) return `${stackPrefix(theme)}${call}`;
 	return headline(call, theme.fg("muted", "no result"), theme);
 }
 
 // --- read --------------------------------------------------------------------------------
 
-const renderRead: ToolRenderer = (args, result, theme, width) => {
+const renderRead: ToolRenderer = (args, result, theme, width, pending) => {
 	const call = readCallText(args, theme);
-	if (!result) return wrapBlock(unfinished(call, theme), width);
+	if (!result) return wrapBlock(unfinished(call, theme, pending), width);
 	if (result.isError) return wrapBlock(headline(call, errorText(result, theme, "read failed"), theme), width);
 	const content = textContent(result);
 	return [
@@ -159,23 +161,23 @@ function renderMutation(
 	return lines;
 }
 
-const renderEdit: ToolRenderer = (args, result, theme, width) => {
+const renderEdit: ToolRenderer = (args, result, theme, width, pending) => {
 	const path = argumentPath(args);
 	const call = `${toolLabel(theme, "Edit ")}${renderToolPathText(path, theme)}`;
-	if (!result) return wrapBlock(unfinished(call, theme), width);
+	if (!result) return wrapBlock(unfinished(call, theme, pending), width);
 	if (result.isError)
 		return wrapBlock(headline(call, errorText(result, theme, "edit failed"), theme), width);
 	return renderMutation(call, editDiff(args, result), "applied", theme, width, path);
 };
 
-const renderWrite: ToolRenderer = (args, result, theme, width) => {
+const renderWrite: ToolRenderer = (args, result, theme, width, pending) => {
 	const path = argumentPath(args);
 	const content = typeof args.content === "string" ? args.content : "";
 	const call = `${toolLabel(theme, "Write ")}${renderToolPathText(path, theme)} ${theme.fg(
 		"dim",
 		`· ${plural(lineCount(content), "line")}`,
 	)}`;
-	if (!result) return wrapBlock(unfinished(call, theme), width);
+	if (!result) return wrapBlock(unfinished(call, theme, pending), width);
 	if (result.isError)
 		return wrapBlock(headline(call, errorText(result, theme, "write failed"), theme), width);
 	const diff = content ? buildStructuredDiff("", content) : undefined;
@@ -185,9 +187,9 @@ const renderWrite: ToolRenderer = (args, result, theme, width) => {
 // --- grep, find, and ls ------------------------------------------------------------------
 
 function readOnlyRenderer(toolName: "grep" | "find" | "ls"): ToolRenderer {
-	return (args, result, theme, width) => {
+	return (args, result, theme, width, pending) => {
 		const call = readOnlyCallText(toolName, args, theme);
-		if (!result) return wrapBlock(unfinished(call, theme), width);
+		if (!result) return wrapBlock(unfinished(call, theme, pending), width);
 		if (result.isError)
 			return wrapBlock(headline(call, errorText(result, theme, `${toolName} failed`), theme), width);
 		const output = textContent(result);
@@ -411,7 +413,7 @@ function commandFrame(command: string, theme: RenderTheme, width: number): strin
 	return [frameTop(theme, width), ...rows, frameBottom(theme, width)];
 }
 
-const renderBash: ToolRenderer = (args, result, theme, width) => {
+const renderBash: ToolRenderer = (args, result, theme, width, pending) => {
 	const command = typeof args.command === "string" ? args.command : "";
 	const timeout = typeof args.timeout === "number" ? args.timeout : undefined;
 	const firstLine = splitTerminalLines(command)[0]?.trim() || GLYPHS.ellipsis;
@@ -422,7 +424,7 @@ const renderBash: ToolRenderer = (args, result, theme, width) => {
 		truncateText(firstLine, CAPS.commandPreviewChars),
 	)}${factsText}`;
 
-	if (!result) return [truncateAnsi(`${call}${separator(theme)}${theme.fg("muted", "no result")}`, width)];
+	if (!result) return [truncateAnsi(pending ? call : `${call}${separator(theme)}${theme.fg("muted", "no result")}`, width)];
 
 	const lines = [truncateAnsi(call, width)];
 	const isMultiLine = splitTerminalLines(command).length > 1;
@@ -466,12 +468,13 @@ export function renderGenericTool(
 	result: ToolResultLike | undefined,
 	theme: RenderTheme,
 	width: number,
+	pending = false,
 ): string[] {
 	const readableArguments = formatArguments(args, CAPS.genericArgumentChars);
 	const call = `${toolLabel(theme, `${toolName} `)}${
 		readableArguments ? theme.fg("accent", readableArguments) : ""
 	}`;
-	if (!result) return wrapBlock(unfinished(call, theme), width);
+	if (!result) return wrapBlock(unfinished(call, theme, pending), width);
 	const output = textContent(result);
 	if (result.isError)
 		return wrapBlock(headline(call, errorText(result, theme, `${toolName} failed`), theme), width);
@@ -500,6 +503,7 @@ export function renderFirstClassTool(
 	result: ToolResultLike | undefined,
 	theme: RenderTheme,
 	width: number,
+	pending: boolean,
 ): string[] {
-	return RENDERERS[toolName](args, result, theme, width);
+	return RENDERERS[toolName](args, result, theme, width, pending);
 }

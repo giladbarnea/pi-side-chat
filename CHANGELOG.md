@@ -2,6 +2,10 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- In the `/side` view, answers and tool calls appear while the model writes them. The line at the bottom that repeated the newest step is gone.
+
 ## 0.0.34
 
 - Fixed: after a failure, `s` and `r` also bring in a good answer from earlier in the same run.

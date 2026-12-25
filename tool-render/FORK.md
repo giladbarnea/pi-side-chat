@@ -94,7 +94,7 @@ is also what keeps the module renderable under a test theme.
 1. Unknown tools show `key=value` arguments. Nested containers become `{2 keys}` or
    `[3 items]`, never serialized JSON — a JSON blob is the exact thing this renderer removes.
 2. A bash result whose exit code is `0` renders as success. The sources render `✗ exit 0`.
-3. A call with no stored result says `no result` rather than trailing off after the headline.
+3. A call with no stored result says `no result` rather than trailing off after the headline. While a result can still arrive, it says nothing.
 
 ## Where this is used
 

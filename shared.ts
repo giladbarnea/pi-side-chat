@@ -186,6 +186,8 @@ export type RunningAgent = {
 	/** Append-only child conversation, independent from model context compaction. */
 	conversationMessages: AgentMessage[];
 	latestFinalizedMessage?: AgentMessage;
+	/** The assistant message the model is writing right now; it joins conversationMessages once complete. */
+	streamingMessage?: AssistantMessage;
 	error?: string;
 	session?: AgentSession;
 	/** Latest completed turn's result message, or the last answer's after a failed one, deliverable to the main agent via the overlay's squash action. */

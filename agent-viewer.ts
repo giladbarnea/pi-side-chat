@@ -20,7 +20,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { renderAgentContextMeter } from "./context-meter.js";
-import type { AgentMessage, CompletedAgent, RunningAgent, Theme } from "./shared.js";
+import type { AgentMessage, AssistantMessage, CompletedAgent, RunningAgent, Theme } from "./shared.js";
 import {
 	CONFIRMATION_WINDOW_MS,
 	errorMessage,
@@ -203,6 +203,8 @@ class OverlayToolExecution extends ToolExecutionComponent {
 class RichToolRow {
 	private readonly component: OverlayToolExecution;
 	private readonly refreshReminderState: boolean;
+	private shownArguments: ToolCallPart["arguments"];
+	private argumentsComplete = false;
 	private started = false;
 	private settled = false;
 	private partial: ToolResultLike | undefined;
@@ -235,7 +237,7 @@ class RichToolRow {
 			ui,
 			cwd,
 		);
-		this.component.setArgsComplete();
+		this.shownArguments = call.arguments;
 		if (expanded) this.component.setExpanded(expanded);
 		this.repaint = repaint;
 	}
@@ -255,12 +257,28 @@ class RichToolRow {
 		this.component.close(this.started && !this.settled);
 	}
 
+	/** Follow the arguments while the model writes them, as Pi's own chat does. */
+	private updateArguments(call: ToolCallPart, streaming: boolean): void {
+		if (this.argumentsComplete || (streaming && call.arguments === this.shownArguments)) return;
+		// The frame being drawn already shows this change, so it must not request another one.
+		const repaint = this.repaint;
+		this.repaint = undefined;
+		this.shownArguments = call.arguments;
+		this.component.updateArgs(call.arguments);
+		if (!streaming) this.component.setArgsComplete();
+		this.argumentsComplete = !streaming;
+		this.repaint = repaint;
+	}
+
 	render(
 		width: number,
+		call: ToolCallPart,
+		streaming: boolean,
 		finalResult: ToolResultLike | undefined,
 		active: boolean,
 		partial: ToolResultLike | undefined,
 	): readonly string[] | undefined {
+		this.updateArguments(call, streaming);
 		if (!this.started && active && !finalResult) {
 			this.started = true;
 			this.component.markExecutionStarted();
@@ -313,6 +331,8 @@ export class AgentViewer implements Component {
 	private composer: Input | undefined;
 	/** Rich tool rendering is far too costly to repeat on every widget tick. */
 	private renderedContent: { key: string; lines: string[] } | undefined;
+	/** Kept apart, so that a message being written redraws without the whole transcript above it. */
+	private renderedStream: { above: string[]; length: number; lines: string[] } | undefined;
 	/** Pi's expand action toggles the rows that installed renderers draw, as in the main transcript. */
 	private toolsExpanded = false;
 	/** Renderers keep state per call. Undefined: no compatible renderer, including one that failed. */
@@ -722,7 +742,23 @@ export class AgentViewer implements Component {
 		this.tui.requestRender();
 	}
 
+	/** The transcript, and below it the message the model is writing right now. */
 	private contentLines(width: number): string[] {
+		const above = this.settledLines(width);
+		const message = isLiveAgent(this.agent) ? this.agent.streamingMessage : undefined;
+		if (!message) return above;
+		const length = messageContentLength(message);
+		if (this.renderedStream?.above !== above || this.renderedStream.length !== length)
+			this.renderedStream = { above, length, lines: this.withStreamingMessage(above, message, width) };
+		return this.renderedStream.lines;
+	}
+
+	private withStreamingMessage(above: string[], message: AssistantMessage, width: number): string[] {
+		const block = this.messageLines(message, width, indexToolMessages([]));
+		return block.length > 0 ? [...above, this.theme.fg("dim", "───"), ...block] : above;
+	}
+
+	private settledLines(width: number): string[] {
 		const key = this.contentCacheKey(width);
 		if (this.renderedContent?.key === key) return this.renderedContent.lines;
 		const lines = this.buildContentLines(width);
@@ -747,8 +783,6 @@ export class AgentViewer implements Component {
 			running ? this.agent.activeTools.size : 0,
 			running ? this.agent.liveToolUpdates?.revision : 0,
 			running ? this.agent.responseText.length : 0,
-			// A live agent appends an activity line drawn from this message, not from the transcript.
-			running ? messageContentLength(this.agent.latestFinalizedMessage) : 0,
 			this.agent.error?.length ?? 0,
 		].join("|");
 	}
@@ -757,16 +791,7 @@ export class AgentViewer implements Component {
 		if (width <= 0) return [];
 		const lines = this.transcriptLines(width);
 		if (isLiveAgent(this.agent)) {
-			if (lines.length === 0) return [this.theme.fg("dim", "(waiting for first message…)")];
-			const activity = describeActivity(this.agent);
-			if (activity.text.trim()) {
-				const prefix = this.theme.fg("accent", "▍ ");
-				lines.push(
-					"",
-					`${prefix}${renderActivity(activity, width - visibleWidth(prefix), this.theme)}`,
-				);
-			}
-			return lines;
+			return lines.length > 0 ? lines : [this.theme.fg("dim", "(waiting for first message…)")];
 		}
 		if (agentFailed(this.agent)) {
 			const errorLines = wrapTextWithAnsi(this.agent.error?.trim() || "Unknown error", width).map(
@@ -824,7 +849,8 @@ export class AgentViewer implements Component {
 						const call = part as ToolCallPart;
 						const result = toolIndex.resultByCallId.get(call.id);
 						const rendered =
-							this.richToolLines(call, result, width) ?? renderToolCall(call, result, width, th);
+							this.richToolLines(call, result, width) ??
+							renderToolCall(call, result, width, th, this.awaitsResults(message));
 						for (const line of rendered) toolLines.push(line);
 					}
 				}
@@ -855,6 +881,14 @@ export class AgentViewer implements Component {
 		}
 	}
 
+	/** Whether calls in this message can still get results: the model is writing it, or nothing but results came after it. */
+	private awaitsResults(message: AssistantMessage): boolean {
+		if (!isLiveAgent(this.agent)) return false;
+		if (message === this.agent.streamingMessage) return true;
+		if (message.stopReason === "error" || message.stopReason === "aborted") return false;
+		return this.agent.conversationMessages.findLast(({ role }) => role !== "toolResult") === message;
+	}
+
 	/** A live child's row, drawn by the renderer installed in its session; undefined keeps the overlay's own view. */
 	private richToolLines(
 		call: ToolCallPart,
@@ -869,6 +903,8 @@ export class AgentViewer implements Component {
 		if (!row) return undefined;
 		const lines = row.render(
 			width,
+			call,
+			agent.streamingMessage?.content.some((part) => part === call) === true,
 			result,
 			agent.activeTools.has(call.id),
 			agent.liveToolUpdates?.partialResults.get(call.id),
