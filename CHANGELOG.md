@@ -2,6 +2,10 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- Fixed: `/side-attach` accepts the short ID that a row shows. It now has 13 characters, because side chats started within about a minute share the first 8.
+
 ## 0.0.35
 
 - In the `/side` view, answers and tool calls appear while the model writes them. The line at the bottom that repeated the newest step is gone.

@@ -83,6 +83,7 @@ async function mainProcess(cwd: string, resumed?: SessionManager) {
 	let sendKey: (data: string) => unknown = () => undefined;
 	let widgetComponent: Component | undefined;
 	const switchedTo: string[] = [];
+	const notices: string[] = [];
 	const ctx = {
 		hasUI: true,
 		cwd,
@@ -95,7 +96,7 @@ async function mainProcess(cwd: string, resumed?: SessionManager) {
 			return { cancelled: false };
 		},
 		ui: {
-			notify: () => undefined,
+			notify: (message: string) => { notices.push(message); },
 			confirm: async () => false,
 			onTerminalInput: (handler: (data: string) => unknown) => {
 				sendKey = handler;
@@ -125,6 +126,7 @@ async function mainProcess(cwd: string, resumed?: SessionManager) {
 		main,
 		astra,
 		switchedTo,
+		notices,
 		async dispose() {
 			for (const agent of runningAgents) agent.retire?.();
 			await Promise.allSettled([...runningAgents].map((agent) => agent.finished));
@@ -248,6 +250,35 @@ describe("/side-attach keeps rebase available when main has not progressed (issu
 				await mainPi.dispose();
 			}
 		});
+	});
+});
+
+test("/side-attach accepts the ID shown on a row when two chats share their first 8 characters (#44)", async () => {
+	await withTemporaryAgentDir(async (cwd) => {
+		const mainPi = await mainProcess(cwd);
+		const targetId = "0199c4f2-8b1a-7c3d-9e05-6a2f18d7b4ce";
+		try {
+			for (const id of [targetId, "0199c4f2-8b1b-7c3d-9e05-6a2f18d7b4cf"]) {
+				const child = SessionManager.create(cwd, undefined, { id, parentSession: mainPi.main.getSessionFile() });
+				child.appendMessage({ role: "user", content: "review the migration", timestamp: 3 });
+				child.appendMessage(cannedAnswer(mainPi.astra, "reviewed"));
+			}
+
+			await mainPi.attach(targetId);
+			const agent = await idleAgent(mainPi.runningAgents);
+			mainPi.press(DOWN);
+			const shown = /\/side ID (\S+)/.exec(mainPi.widgetText())?.[1];
+			if (!shown) throw new Error(`The selected row shows no ID:\n${mainPi.widgetText()}`);
+			mainPi.press("d", "d");
+			await agent.finished;
+			expect(mainPi.runningAgents.size).toBe(0);
+
+			await mainPi.attach(shown);
+			expect(mainPi.notices, `Expected /side-attach ${shown} to bring back the chat`).toEqual([]);
+			expect([...mainPi.runningAgents].map((agent) => agent.sessionId)).toEqual([targetId]);
+		} finally {
+			await mainPi.dispose();
+		}
 	});
 });
 

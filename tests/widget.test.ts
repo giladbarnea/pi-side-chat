@@ -1342,7 +1342,7 @@ describe("UserAgentWidget selected-row action parity", () => {
 			harness.sendWidgetKey("\x1b[B");
 
 			const selectedWidget = harness.widgetComponent().render(80).join("\n");
-			expect(selectedWidget).toContain("0199aaaa");
+			expect(selectedWidget).toContain("ID 0199aaaa-8b1a ");
 			expect(selectedWidget).not.toContain(fullSessionId);
 			expect(selectedWidget).toContain("i ID");
 

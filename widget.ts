@@ -821,7 +821,7 @@ export class UserAgentWidget {
 			marker,
 			icon,
 			theme.bold(`/${agent.command}`),
-			selected ? theme.fg("dim", `ID ${agent.sessionId.slice(0, 8)}`) : "",
+			selected ? theme.fg("dim", `ID ${agent.sessionId.slice(0, 13)}`) : "",
 			renderAgentContextMeter(agent, theme),
 			theme.fg("muted", truncatePlain(agent.task, 52)),
 			theme.fg("dim", "·"),

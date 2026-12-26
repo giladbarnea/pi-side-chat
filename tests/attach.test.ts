@@ -179,6 +179,7 @@ describe("matchChildSessionFiles — session ids on disk matching an id or prefi
 		const directory = sessionDirectoryWith([fileA]);
 		try {
 			expect(matchChildSessionFiles("ffff", directory)).toEqual([]);
+			expect(matchChildSessionFiles("18d7b4ce", directory), "Only the beginning of an ID is accepted").toEqual([]);
 			expect(matchChildSessionFiles(idA, join(directory, "missing"))).toEqual([]);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
@@ -646,13 +647,13 @@ describe("handleAttachCommand — the /side-attach command", () => {
 		});
 	});
 
-	test("a prefix ambiguous across an attached row and a detached file errors instead of answering for the row", async () => {
+	test("a 13-character ID shared by an attached row and a detached file asks for more characters", async () => {
 		await withTemporaryAgentDir(async (cwd) => {
 			const main = SessionManager.create(cwd);
-			persistedChild(cwd, main.getSessionFile(), "0199cccc-2222-7abc-9e05-6a2f18d7b4ce");
+			persistedChild(cwd, main.getSessionFile(), "0199bbbb-1111-7abc-9e05-6a2f18d7b4ce");
 			const attachedAgent = {
 				id: "user-1",
-				sessionId: "0199bbbb-1111-7abc-9e05-6a2f18d7b4ce",
+				sessionId: "0199bbbb-1111-7abc-9e05-6a2f18d7b4cf",
 				command: "side",
 				inheritedContext: true,
 				model: "provider/model",
@@ -675,12 +676,12 @@ describe("handleAttachCommand — the /side-attach command", () => {
 			const widget = new UserAgentWidget(runningAgents, ...noopWidgetDependencies, noRebase, noHerdr);
 			const { ctx, notifications, confirmTitles } = fakeContext(cwd, main);
 
-			await handleAttachCommand(fakePi, runningAgents, widget, () => false, () => 2, "0199", ctx);
+			await handleAttachCommand(fakePi, runningAgents, widget, () => false, () => 2, "0199bbbb-1111", ctx);
 
 			expect(
 				notifications.at(-1)?.message,
 				"Expected the prefix to be judged against rows AND files together",
-			).toBe('"0199" matches 2 sessions; use more characters');
+			).toBe('"0199bbbb-1111" matches 2 sessions; use more characters');
 			expect(confirmTitles).toEqual([]);
 			expect(runningAgents.size).toBe(1);
 		});
