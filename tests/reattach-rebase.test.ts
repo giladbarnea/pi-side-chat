@@ -356,27 +356,6 @@ describe("the dispatch preamble a child receives (issues 7 and 8)", () => {
 			}
 		});
 	});
-
-	test("a child dispatched before the change, with the old ephemeral preamble and no dispatch record, still attaches with rebase", async () => {
-		await withTemporaryAgentDir(async (cwd) => {
-			const mainPi = await mainProcess(cwd);
-			try {
-				const oldChild = SessionManager.create(cwd, undefined, { parentSession: mainPi.main.getSessionFile() });
-				for (const message of mainPi.main.buildSessionContext().messages) oldChild.appendMessage(message as never);
-				oldChild.appendMessage({
-					role: "user",
-					content:
-						"You are running in an ephemeral, forked background process now, concurrently with the main session. review the migration",
-					timestamp: 3,
-				} as never);
-				oldChild.appendMessage(cannedAnswer(mainPi.astra, "reviewed long ago"));
-
-				await expectAttachWithRebase(mainPi, oldChild.getSessionId(), "review the migration");
-			} finally {
-				await mainPi.dispose();
-			}
-		});
-	});
 });
 
 describe("sessions written before the side chat rename (0.0.19 and older)", () => {

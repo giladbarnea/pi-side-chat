@@ -738,13 +738,9 @@ export function placePreamble(place: InteractivePlace, forkedBefore: boolean): s
 }
 /** The only place preamble before tabs, workspaces and tmux: every older pane child carries it. */
 export const PANE_DISPATCH_PREAMBLE = placePreamble("herdr pane", false);
-/** The background preamble through 0.0.17; children dispatched then still carry it, and attach must recognize them. */
-const LEGACY_DISPATCH_PREAMBLE =
-	"You are running in an ephemeral, forked background process now, concurrently with the main session. ";
 const DISPATCH_PREAMBLES = [
 	DISPATCH_PREAMBLE,
 	REFORK_DISPATCH_PREAMBLE,
-	LEGACY_DISPATCH_PREAMBLE,
 	...(Object.keys(PLACE_LAUNCHERS) as InteractivePlace[]).flatMap((place) => [
 		placePreamble(place, false),
 		placePreamble(place, true),
