@@ -90,7 +90,7 @@ describe("selectRebaseMessages — the child conversation, as if it happened in 
 			{
 				role: "user",
 				content:
-					"You are running in an ephemeral, forked background process now, concurrently with the main session. review the migration",
+					"You are running in a forked background process now, concurrently with the main session. review the migration",
 				timestamp: 1,
 			},
 			{

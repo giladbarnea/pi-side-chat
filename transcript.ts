@@ -157,22 +157,20 @@ export function registerUserAgentRenderer(pi: ExtensionAPI): void {
 			: undefined,
 	);
 	pi.registerEntryRenderer<RebasedEntryData>(REBASED_ENTRY_TYPE, (entry, _state, theme) =>
-		entry.data ? new Text(theme.fg("dim", formatRebasedLine(entry.data)), 1, 0) : undefined,
+		entry.data?.stats ? new Text(theme.fg("dim", formatRebasedLine(entry.data)), 1, 0) : undefined,
 	);
 }
 
-function formatRebasedLine(data: RebasedEntryData): string {
-	const base = `Rebased session ${data.sessionId} into this conversation`;
-	if (!data.stats) return base;
+function formatRebasedLine({ sessionId, stats }: RebasedEntryData): string {
 	const parts = [
-		`added ${data.stats.messageCount} message${data.stats.messageCount === 1 ? "" : "s"}`,
-		`~${formatTokenCount(data.stats.tokenEstimate)} tokens`,
+		`added ${stats.messageCount} message${stats.messageCount === 1 ? "" : "s"}`,
+		`~${formatTokenCount(stats.tokenEstimate)} tokens`,
 	];
-	if (data.stats.compactionCount > 0)
+	if (stats.compactionCount > 0)
 		parts.push(
-			`${data.stats.compactionCount} compaction event${data.stats.compactionCount === 1 ? "" : "s"}`,
+			`${stats.compactionCount} compaction event${stats.compactionCount === 1 ? "" : "s"}`,
 		);
-	return `${base} (${parts.join(", ")})`;
+	return `Rebased session ${sessionId} into this conversation (${parts.join(", ")})`;
 }
 
 /**

@@ -107,8 +107,7 @@ export type RebaseStats = {
 
 export type RebasedEntryData = {
 	sessionId: string;
-	/** Absent on entries persisted before stats existed. */
-	stats?: RebaseStats;
+	stats: RebaseStats;
 };
 
 /**

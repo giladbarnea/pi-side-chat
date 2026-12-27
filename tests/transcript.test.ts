@@ -4,7 +4,6 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import type {
 	AgentEntryData,
 	AttachedEntryData,
-	RebasedEntryData,
 	AgentMessage,
 	AgentResultMessage,
 	DetachedEntryData,
@@ -170,7 +169,7 @@ describe("buildAgentResultMessage", () => {
 			{
 				role: "user",
 				content:
-					"You are running in an ephemeral, forked background process now, concurrently with the main session. review the migration",
+					"You are running in a forked background process now, concurrently with the main session. review the migration",
 			},
 			{ role: "assistant", content: [{ type: "text", text: "Initial findings" }] },
 			{ role: "user", content: "Check the rollback path too" },
@@ -355,7 +354,7 @@ describe("rebased session entry", () => {
 		type RenderedComponent = { render(width: number): string[] } | undefined;
 		let renderRebased:
 			| ((
-					entry: { data?: RebasedEntryData },
+					entry: { data?: unknown },
 					options: { expanded: boolean },
 					theme: Theme,
 			  ) => RenderedComponent)
@@ -408,14 +407,10 @@ describe("rebased session entry", () => {
 			"Rebased session 0199-abcd into this conversation (added 1 message, ~12 tokens)",
 		);
 
-		const legacyEntry = renderRebased
-			?.({ data: { sessionId: "0199-abcd" } }, { expanded: false }, identityTheme)
-			?.render(120)
-			.join("\n");
 		expect(
-			legacyEntry?.trim(),
-			"Expected an entry persisted before stats existed to render without them",
-		).toBe("Rebased session 0199-abcd into this conversation");
+			renderRebased?.({ data: { sessionId: "0199-abcd" } }, { expanded: false }, identityTheme),
+			"Expected an entry persisted before stats existed to stay hidden",
+		).toBeUndefined();
 		expect(
 			renderRebased?.({}, { expanded: false }, identityTheme),
 			"Expected an entry with no data to render nothing rather than a broken line",
