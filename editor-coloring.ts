@@ -3,6 +3,7 @@ import type { EditorComponent } from "@earendil-works/pi-tui";
 import {
 	type AgentTokenSemantic,
 	type AgentValueValidator,
+	isAgentOptionAvailableInEditor,
 	scanAgentCommandLine,
 } from "./command-line.js";
 
@@ -58,7 +59,7 @@ export function computeAgentColorSpans(
 		{ start: 0, end: scan.commandEnd, color: AGENT_SEMANTIC_COLORS.command },
 	];
 	for (const token of scan.tokens) {
-		if (token.end > token.start)
+		if (token.end > token.start && isAgentOptionAvailableInEditor(token.option))
 			spans.push({
 				start: token.start,
 				end: token.end,

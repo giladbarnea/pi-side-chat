@@ -1,4 +1,6 @@
+import { insideHerdr } from "./herdr.js";
 import type { AgentCommandName, HerdrScope, ParsedAgentCommand } from "./shared.js";
+import { insideTmux } from "./tmux.js";
 
 export type ValueCompletionDomain = "choice" | "model" | "path" | "provider" | "thinking" | "tool";
 /** `inert`: forwarded to a background run, where it has no effect, and dropped from a herdr pane's Pi. */
@@ -15,6 +17,7 @@ export type AgentOptionDefinition = {
 	placeholder?: string;
 	completionDomain?: ValueCompletionDomain;
 	autocomplete: boolean;
+	editorAvailable?: () => boolean;
 	description: string;
 };
 
@@ -144,6 +147,7 @@ export const AGENT_OPTIONS: readonly AgentOptionDefinition[] = [
 		choices: ["pane", "tab", "workspace"] satisfies HerdrScope[],
 		completionDomain: "choice",
 		autocomplete: true,
+		editorAvailable: insideHerdr,
 		description: "Open the side chat in a new herdr pane, tab, or workspace",
 	},
 	{
@@ -152,6 +156,7 @@ export const AGENT_OPTIONS: readonly AgentOptionDefinition[] = [
 		role: "extension",
 		arity: "boolean",
 		autocomplete: true,
+		editorAvailable: insideTmux,
 		description: "Open the side chat in a new tmux pane",
 	},
 	{
@@ -292,6 +297,10 @@ export const AGENT_OPTIONS: readonly AgentOptionDefinition[] = [
 	...booleanOptionsWithoutChildEffect(),
 	...blockedOptions(),
 ];
+
+export function isAgentOptionAvailableInEditor(option: AgentOptionDefinition): boolean {
+	return option.editorAvailable?.() ?? true;
+}
 
 const OPTION_BY_NAME = new Map(
 	AGENT_OPTIONS.flatMap((option) => option.names.map((name) => [name, option] as const)),
@@ -645,7 +654,8 @@ function analyzeArgumentCursor(
 			}
 			// A cursor on the first character of the prose is inside the prompt, not in an option slot.
 			const nextToken = /^\S+/.exec(args.slice(position))?.[0];
-			if (position === cursor && nextToken !== undefined && !OPTION_BY_NAME.has(nextToken))
+			const nextOption = nextToken === undefined ? undefined : OPTION_BY_NAME.get(nextToken);
+			if (position === cursor && nextToken !== undefined && (!nextOption || !isAgentOptionAvailableInEditor(nextOption)))
 				return undefined;
 			return optionExpectation(command, "", cursor, cursor, usedSemanticIds);
 		}
@@ -691,7 +701,7 @@ function analyzeArgumentCursor(
 		pendingChoiceOption = undefined;
 		if (choiceConsumed) continue;
 		const option = OPTION_BY_NAME.get(token);
-		if (!option || option.role === "blocked") return undefined;
+		if (!option || option.role === "blocked" || !isAgentOptionAvailableInEditor(option)) return undefined;
 		usedSemanticIds.add(option.semanticId);
 		pendingChoiceOption = option.choices ? option : undefined;
 		if (option.arity === "value") expectedValueOption = option;

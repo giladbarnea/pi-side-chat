@@ -2,7 +2,8 @@ import { describe, test } from "bun:test";
 import assert from "node:assert/strict";
 import { scanAgentCommandLine } from "../command-line.ts";
 import { computeAgentColorSpans } from "../editor-coloring.ts";
-import { createEditorHarness } from "./editor-harness.ts";
+import { createEditorHarness, outsideMultiplexers } from "./editor-harness.ts";
+import { insideFakeHerdrPane } from "./herdr-fake.ts";
 
 const SGR_OPEN: Record<string, string> = {
 	accent: "\x1b[38;5;110m",
@@ -127,7 +128,17 @@ describe("editor semantic coloring", () => {
 		assert.equal(harness.editor.getText(), "/side --thinking high fix it");
 	});
 
-	test("Herdr places stay optional and explicit valid places keep their value color (#25)", async () => {
+	test("outside a multiplexer, neither its flags nor Herdr's places are colored", () => outsideMultiplexers(async () => {
+		const harness = await createEditorHarness(undefined, [], [], [], {
+			themeFg: createMarkingThemeFg(new Set()),
+		});
+		for (const args of ["-h pane audit", "--herdr tab audit", "-h workspace audit", "--tmux audit", "audit -h tab"]) {
+			harness.editor.setText(`/side ${args}`);
+			assert.ok(harness.renderRaw().includes(`${colored("accent", "/side")} ${args}`), harness.renderRaw());
+		}
+	}));
+
+	test("Herdr places stay optional and explicit valid places keep their value color (#25)", () => insideFakeHerdrPane("w1:p1", async () => {
 		for (const option of ["-h", "--herdr"]) {
 			for (const place of ["", "pane", "tab", "workspace"]) {
 				const usedColors = new Set<string>();
@@ -147,7 +158,7 @@ describe("editor semantic coloring", () => {
 			assert.ok(bare.renderRaw().includes(colored("syntaxType", option)));
 			assert.ok(!bare.renderRaw().includes(SGR_OPEN.error), "A bare Herdr option must not use the error color");
 		}
-	});
+	}));
 
 	test("paints options and values typed after the prose flip as errors", async () => {
 		const harness = await createEditorHarness(undefined, [], [], [], {

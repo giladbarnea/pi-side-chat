@@ -18,6 +18,7 @@ import {
 import {
 	AGENT_OPTIONS,
 	analyzeAgentEditorInput,
+	isAgentOptionAvailableInEditor,
 	type OptionCursorExpectation,
 	type ValueCursorExpectation,
 } from "./command-line.js";
@@ -51,7 +52,7 @@ type DecoratedEditor = AutocompleteRuntimeEditor & { [DECORATED_EDITOR]?: true }
 /** @example getOptionItems(analyzeAgentEditorInput("/side --thi", 11) as OptionCursorExpectation)[0]?.label // "--thinking <level>" */
 export function getOptionItems(expectation: OptionCursorExpectation): AutocompleteItem[] {
 	return AGENT_OPTIONS.flatMap((option) => {
-		if (!option.autocomplete || expectation.usedSemanticIds.has(option.semanticId)) return [];
+		if (!option.autocomplete || !isAgentOptionAvailableInEditor(option) || expectation.usedSemanticIds.has(option.semanticId)) return [];
 		return option.names
 			.filter((name) => name.startsWith(expectation.fragment))
 			.map((name) => ({

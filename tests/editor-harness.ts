@@ -57,6 +57,20 @@ export type EditorHarnessOptions = {
 	replaceSessionAtOnce?: boolean;
 };
 
+export async function outsideMultiplexers(run: () => Promise<void>): Promise<void> {
+	const variables = ["HERDR_ENV", "TMUX", "TMUX_PANE"] as const;
+	const previous = variables.map((name) => [name, process.env[name]] as const);
+	for (const name of variables) delete process.env[name];
+	try {
+		await run();
+	} finally {
+		for (const [name, value] of previous) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	}
+}
+
 export const RESUMED_MESSAGES = "The resumed session's messages";
 
 type SessionStartHandler = (
