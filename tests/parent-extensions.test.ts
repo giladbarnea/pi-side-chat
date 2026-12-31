@@ -50,7 +50,7 @@ export default function (pi) {
 }
 
 type Extensions = { launch: string; settings: string; agent: string };
-type ChildReport = { tools: string[]; hooks: string[] };
+type ChildReport = { tools: string[]; hooks: string[]; sessionName?: string; parentSessionName?: string };
 
 /**
  * Start a parent session as `pi <launchArgs>` does, with the `settings` extension configured in
@@ -86,9 +86,10 @@ async function dispatchFromLaunchedParent(
 				});
 				const model = services.modelRuntime.getModel("launch-provider", "launch-model");
 				if (!model) throw new Error("The parent did not load its launch extension's provider");
+				const parent = SessionManager.create(cwd);
 				const { session } = await createAgentSessionFromServices({
 					services,
-					sessionManager: SessionManager.create(cwd),
+					sessionManager: parent,
 					model,
 					thinkingLevel: "off",
 				});
@@ -100,7 +101,13 @@ async function dispatchFromLaunchedParent(
 					expect(details.model, "Expected the child to run on the parent's launch provider").toStartWith(
 						"launch-provider/launch-model",
 					);
-					return JSON.parse(details.responseText ?? "") as ChildReport;
+					const child = (await SessionManager.list(cwd)).find((entry) => entry.id !== parent.getSessionId());
+					if (!child) throw new Error("The child never appeared in Pi's resume list");
+					return {
+						...(JSON.parse(details.responseText ?? "") as ChildReport),
+						sessionName: child.name,
+						parentSessionName: parent.getSessionName(),
+					};
 				} finally {
 					session.dispose();
 				}
@@ -124,6 +131,15 @@ async function squashedDetails(messages: () => readonly unknown[]): Promise<Agen
 	}
 	throw new Error("The child never squashed its result into the parent");
 }
+
+test("/side -n names the background child in Pi's resume list, not its parent", async () => {
+	const child = await dispatchFromLaunchedParent(
+		(extensions) => ["--no-extensions", "-e", extensions.launch],
+		() => '-n "Migration audit"',
+	);
+	expect(child.sessionName).toBe("Migration audit");
+	expect(child.parentSessionName).toBeUndefined();
+});
 
 test("a child loads the extension its parent was launched with -e: provider, tool, and hook", async () => {
 	const child = await dispatchFromLaunchedParent(

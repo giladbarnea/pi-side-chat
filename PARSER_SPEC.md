@@ -47,6 +47,7 @@ leading whitespace (unchanged from today).
 | Token(s) | Arity | Effect |
 |---|---|---|
 | `-m`, `--model` | value | Added to `forwardedArgs` as canonical `--model <value>` |
+| `-n`, `--name` | value | Added to `forwardedArgs`; sets the child's Pi session name and labels any newly created Herdr workspace, tab and pane or tmux pane |
 | `-i`, `--isolate` | boolean | Consumed here; `isolate = true` |
 | `-s`, `--squash` | boolean | Consumed here; `squash = true` |
 | `-h`, `--herdr` | boolean, optional place | Consumed here; `place = "herdr <place>"`, `"herdr pane"` when no place follows |
@@ -71,7 +72,7 @@ A model option with no value and no remaining task ends in the normal
 ### 3b. Known pi options — declared statically; added to `forwardedArgs`
 **Value-taking** (consume the next token as the value):
 `--provider`, `--api-key`, `--system-prompt`, `--append-system-prompt`, `--mode`,
-`--name`/`-n`, `--session`, `--session-id`, `--fork`, `--session-dir`, `--tools`/`-t`,
+`--session`, `--session-id`, `--fork`, `--session-dir`, `--tools`/`-t`,
 `--exclude-tools`/`-xt`, `--thinking`, `--extension`/`-e`, `--skill`, `--prompt-template`.
 
 **Boolean** (consume no value):
@@ -84,7 +85,7 @@ Notes:
   runtime dependency on pi's parser for recognition or arity.
 - The session, approval, offline, and API-key families are declared `inert`: they are forwarded
   to a background run, where they have no effect, and `forwardedArgsForPane` drops them (with
-  `--model`, `--provider`, and `--thinking`) from the command line of a Pi started in a herdr pane,
+  `--model`, `--provider`, `--thinking`, and `--name`) from the command line of a Pi started in a herdr pane,
   where a real `pi` process would obey them.
 - **Reading a value** (applies to every value-taking option, including both model spellings):
   the value is the token immediately after the option. If that token **begins with a quote char**

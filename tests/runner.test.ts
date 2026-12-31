@@ -1686,6 +1686,42 @@ describe("handleAgentCommand -h — an agent born in a herdr pane", () => {
 		});
 	});
 
+	test.each(["pane", "tab", "workspace"] as const)("a named Herdr %s dispatch names the child and each new part of its layout", async (scope) => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const fake = fakeHerdr({
+				layout: { paneId: "w1:p1", width: 120, height: 40 },
+				paneId: "w2:p3",
+				tabId: "w2:t2",
+			});
+			try {
+				await withLaunchArgs(["--no-extensions"], () =>
+					dispatchInto(cwd, `-h ${scope} --name "-Migration audit" -i audit it`, (run) =>
+						insideFakeHerdrPane("w1:p1", run),
+					),
+				);
+				const start = fake.calls.find((call) => call[0] === "agent" && call[1] === "start");
+				if (!start) throw new Error("Herdr did not start the child");
+				const child = SessionManager.open(start[start.indexOf("--session") + 1]!);
+				expect(child.getSessionName()).toBe("-Migration audit");
+				expect(start.at(-1)).toEndWith("audit it");
+				expect(fake.calls).toContainEqual(["pane", "rename", "w2:p3", "-Migration audit"]);
+				const layoutNames = fake.calls
+					.filter((call) => call[0] === "tab" || call[0] === "workspace");
+				const namedLayout = {
+					pane: [],
+					tab: [["tab", "create", "--workspace", "w1", "--cwd", cwd, "--no-focus", "--label", "-Migration audit"]],
+					workspace: [
+						["workspace", "create", "--cwd", cwd, "--no-focus", "--label", "-Migration audit"],
+						["tab", "rename", "w2:t2", "-Migration audit"],
+					],
+				};
+				expect(layoutNames).toEqual(namedLayout[scope]);
+			} finally {
+				fake.restore();
+			}
+		});
+	});
+
 	test("a pane dispatch from a session that already carries a dispatch preamble says yet another forked session", async () => {
 		await withTemporaryAgentDir(async (cwd) => {
 			const fake = fakeHerdr({ layout: { paneId: "w1:p1", width: 120, height: 40 }, paneId: "w1:p2" });
@@ -1747,6 +1783,29 @@ describe("handleAgentCommand -h — an agent born in a herdr pane", () => {
 				expect(notifications.at(-1)).toEqual({ message: "Started /side in tmux pane %7", level: "info" });
 				expect(row).toContain("tmux pane %7");
 				expect(row).not.toContain("herdr");
+			} finally {
+				fake.restore();
+			}
+		});
+	});
+
+	test("a named tmux dispatch names the child session and the new pane only", async () => {
+		await withTemporaryAgentDir(async (cwd) => {
+			const fake = fakeTmux({ size: { width: 200, height: 50 }, paneId: "%7" });
+			try {
+				await withLaunchArgs(["--no-extensions"], () =>
+					dispatchInto(cwd, '--tmux -n "Migration #{pane_id}" -i audit it', (run) =>
+						insideFakeTmuxPane("%3", run),
+					),
+				);
+				const split = fake.calls.find((call) => call[0] === "split-window");
+				if (!split) throw new Error("tmux did not start the child");
+				const child = SessionManager.open(split[split.indexOf("--session") + 1]!);
+				expect(child.getSessionName()).toBe("Migration #{pane_id}");
+				expect(fake.calls.slice(2)).toEqual([
+					["set-option", "-pq", "-t", "%7", "allow-set-title", "off"],
+					["select-pane", "-t", "%7", "-T", "Migration ##{pane_id}"],
+				]);
 			} finally {
 				fake.restore();
 			}

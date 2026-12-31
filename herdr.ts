@@ -17,7 +17,7 @@ export function herdrAgentName(sessionId: string): string {
 	return `side-${sessionId.slice(0, 13)}`;
 }
 
-const OPEN_PANE: Record<HerdrScope, (cwd: string) => Promise<string>> = {
+const OPEN_PANE: Record<HerdrScope, (cwd: string, name?: string) => Promise<string>> = {
 	pane: splitPane,
 	tab: createTab,
 	workspace: createWorkspace,
@@ -29,8 +29,11 @@ export async function openPiInHerdr(
 	cwd: string,
 	agentName: string,
 	piArgs: readonly string[],
+	name?: string,
 ): Promise<string> {
-	const paneId = await OPEN_PANE[scope](cwd);
+	const paneId = await OPEN_PANE[scope](cwd, name);
+	// Herdr interprets a bare --clear as a flag, but trims whitespace from actual labels.
+	if (name !== undefined) await herdr(["pane", "rename", paneId, name === "--clear" ? "--clear " : name]);
 	await startPi(paneId, agentName, piArgs);
 	return paneId;
 }
@@ -52,7 +55,7 @@ export async function splitPane(cwd: string): Promise<string> {
 }
 
 /** Create a tab in the calling pane's workspace without taking the user's focus; resolves with its root pane's id. */
-async function createTab(cwd: string): Promise<string> {
+async function createTab(cwd: string, name?: string): Promise<string> {
 	const workspaceId = process.env.HERDR_WORKSPACE_ID;
 	if (!workspaceId) throw new Error("herdr did not set HERDR_WORKSPACE_ID in this pane");
 	const created = (await herdr([
@@ -63,15 +66,22 @@ async function createTab(cwd: string): Promise<string> {
 		"--cwd",
 		cwd,
 		"--no-focus",
+		...(name === undefined ? [] : ["--label", name]),
 	])) as { root_pane: { pane_id: string } };
 	return created.root_pane.pane_id;
 }
 
 /** Create a workspace without taking the user's focus; resolves with its root pane's id. */
-async function createWorkspace(cwd: string): Promise<string> {
-	const created = (await herdr(["workspace", "create", "--cwd", cwd, "--no-focus"])) as {
-		root_pane: { pane_id: string };
-	};
+async function createWorkspace(cwd: string, name?: string): Promise<string> {
+	const created = (await herdr([
+		"workspace",
+		"create",
+		"--cwd",
+		cwd,
+		"--no-focus",
+		...(name === undefined ? [] : ["--label", name]),
+	])) as { root_pane: { pane_id: string }; tab: { tab_id: string } };
+	if (name !== undefined) await herdr(["tab", "rename", created.tab.tab_id, name]);
 	return created.root_pane.pane_id;
 }
 

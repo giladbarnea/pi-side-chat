@@ -6,6 +6,7 @@ export type FakeHerdrOptions = {
 	layout: { paneId: string; width: number; height: number };
 	/** The pane id `pane split` returns, and the root pane id of a created tab or workspace. */
 	paneId: string;
+	tabId?: string;
 	/** Fail `agent start` with this stderr text (herdr's JSON error or plain text). */
 	startStderr?: string;
 };
@@ -40,10 +41,12 @@ export function fakeHerdr(options: FakeHerdrOptions): { calls: string[][]; resto
 			};
 		if (command === "tab create" || command === "workspace create")
 			return {
-				stdout: JSON.stringify({ result: { root_pane: { pane_id: options.paneId } } }),
+				stdout: JSON.stringify({ result: { root_pane: { pane_id: options.paneId }, tab: { tab_id: options.tabId } } }),
 				stderr: "",
 				failed: false,
 			};
+		if (command === "pane rename" || command === "tab rename")
+			return { stdout: JSON.stringify({ result: {} }), stderr: "", failed: false };
 		if (command === "agent start")
 			return options.startStderr === undefined
 				? { stdout: JSON.stringify({ result: { type: "agent_started" } }), stderr: "", failed: false }

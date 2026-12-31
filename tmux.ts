@@ -18,13 +18,13 @@ export function tmuxPaneLabel(paneId: string): string {
  * so every argument reaches pi verbatim. A wide pane splits to the right and a narrow or tall one
  * down, as in herdr.
  */
-export async function openPiInTmuxPane(cwd: string, piArgs: readonly string[]): Promise<string> {
+export async function openPiInTmuxPane(cwd: string, piArgs: readonly string[], name?: string): Promise<string> {
 	const callerPane = process.env.TMUX_PANE!;
 	const [width, height] = (await tmux(["display-message", "-p", "-t", callerPane, "#{pane_width} #{pane_height}"]))
 		.split(" ")
 		.map(Number);
 	const direction = width! >= height! * 2 ? "-h" : "-v";
-	return tmux([
+	const paneId = await tmux([
 		"split-window",
 		direction,
 		"-d",
@@ -38,6 +38,11 @@ export async function openPiInTmuxPane(cwd: string, piArgs: readonly string[]): 
 		"pi",
 		...piArgs,
 	]);
+	if (name === undefined) return paneId;
+	// Pi sends its own terminal title on startup. Keep the explicit title on this pane only.
+	await tmux(["set-option", "-pq", "-t", paneId, "allow-set-title", "off"]);
+	await tmux(["select-pane", "-t", paneId, "-T", name.replaceAll("#", "##")]);
+	return paneId;
 }
 
 /** Run one tmux command and resolve with its trimmed stdout. Rejects with tmux's own message. */

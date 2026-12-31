@@ -109,6 +109,8 @@ async function startUserAgent(
 	if (launcher && !launcher.available())
 		throw new Error(`/${command} ${launcher.flag} needs Pi to run ${launcher.requirement}`);
 	const parsedForwardedArgs = parseForwardedArgs(parsed.forwardedArgs);
+	const name = parsedForwardedArgs.name?.trim();
+	if (name === "") throw new Error(`/${command} --name requires a non-empty value`);
 	const modelRuntime = parentModelRuntime(ctx);
 	const forwarded = resolveForwardedOptions(parsedForwardedArgs, modelRuntime);
 	const selectedModel = forwarded.model ?? ctx.model;
@@ -120,6 +122,7 @@ async function startUserAgent(
 	const childSessionManager = SessionManager.create(ctx.cwd, undefined, {
 		parentSession: ctx.sessionManager.getSessionFile(),
 	});
+	if (name !== undefined) childSessionManager.appendSessionInfo(name);
 	// The dispatch record: /side-attach restores tool and resource options from it later.
 	childSessionManager.appendCustomEntry(DISPATCH_ENTRY_TYPE, {
 		forwardedArgs: parsed.forwardedArgs,
@@ -190,7 +193,7 @@ type PlaceLauncher = {
 	requirement: string;
 	available(): boolean;
 	/** Open the place and start `pi <piArgs>` in it; resolves with the pane's label. */
-	open(cwd: string, agentName: string, piArgs: readonly string[]): Promise<string>;
+	open(cwd: string, agentName: string, piArgs: readonly string[], name?: string): Promise<string>;
 };
 
 const PLACE_LAUNCHERS: Record<InteractivePlace, PlaceLauncher> = {
@@ -201,7 +204,7 @@ const PLACE_LAUNCHERS: Record<InteractivePlace, PlaceLauncher> = {
 		flag: "--tmux",
 		requirement: "inside tmux",
 		available: insideTmux,
-		open: async (cwd, _agentName, piArgs) => tmuxPaneLabel(await openPiInTmuxPane(cwd, piArgs)),
+		open: async (cwd, _agentName, piArgs, name) => tmuxPaneLabel(await openPiInTmuxPane(cwd, piArgs, name)),
 	},
 };
 
@@ -210,8 +213,8 @@ function herdrLauncher(scope: HerdrScope): PlaceLauncher {
 		flag: "-h",
 		requirement: "inside a herdr pane",
 		available: insideHerdr,
-		open: async (cwd, agentName, piArgs) =>
-			`herdr ${scope} ${await openPiInHerdr(scope, cwd, agentName, piArgs)}`,
+		open: async (cwd, agentName, piArgs, name) =>
+			`herdr ${scope} ${await openPiInHerdr(scope, cwd, agentName, piArgs, name)}`,
 	};
 }
 
@@ -231,6 +234,7 @@ async function dispatchToPlace(
 	place: InteractivePlace,
 	runningAgent: RunningAgent,
 ): Promise<void> {
+	const name = childSessionManager.getSessionName();
 	persistMessages(childSessionManager, inheritedMessages, []);
 	// Pi resumes a session with the model of whichever comes last on the path, a model_change entry
 	// or an assistant message, and writes model_change itself only on its empty-session path. Record
@@ -253,7 +257,7 @@ async function dispatchToPlace(
 		"--session",
 		sessionFile,
 		preamble + parsed.task,
-	]);
+	], name);
 	logSteering(runningAgent.id, "agent-dispatched-to-pane", { paneLabel });
 	if (!ctx.hasUI) return;
 	widget.addPaneDispatch(runningAgent, paneLabel);

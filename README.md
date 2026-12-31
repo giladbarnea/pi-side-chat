@@ -94,6 +94,7 @@ Each side chat takes the `pi` CLI's own flags. Options come first; everything af
 | `-s`, `--squash` | Squash the result into the main context once it succeeds |
 | `-h`, `--herdr` [`pane`\|`tab`\|`workspace`] | Start in a new herdr pane (default), tab or workspace |
 | `--tmux` | Start in a new tmux pane |
+| `-n NAME`, `--name NAME` | Name the Pi session and each new Herdr pane, tab or workspace, or the new tmux pane. Quote names with spaces. |
 | `-m MODEL` | Model for this side chat (Pi's `--model`) |
 | *pi CLI options* | Forwarded: `--thinking`, `--tools`, `--system-prompt`, … |
 

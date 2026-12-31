@@ -20,6 +20,8 @@ export function fakeTmux(options: FakeTmuxOptions): { calls: string[][]; restore
 			return options.splitStderr === undefined
 				? { stdout: `${options.paneId}\n`, stderr: "", failed: false }
 				: { stdout: "", stderr: options.splitStderr, failed: true };
+		if (args[0] === "set-option" || args[0] === "select-pane")
+			return { stdout: "", stderr: "", failed: false };
 		throw new Error(`fakeTmux: unexpected command ${args[0]}`);
 	};
 	const spy = spyOn(childProcess, "execFile").mockImplementation(((
