@@ -128,6 +128,15 @@ export const AGENT_OPTIONS: readonly AgentOptionDefinition[] = [
 		description: "Squash the completed result into the main agent context",
 	},
 	{
+		semanticId: "name",
+		names: ["-n", "--name"],
+		role: "forwarded",
+		arity: "value",
+		placeholder: "name",
+		autocomplete: true,
+		description: "Name the side chat",
+	},
+	{
 		semanticId: "herdr",
 		names: ["-h", "--herdr"],
 		role: "extension",
@@ -299,7 +308,6 @@ function valueOptionsWithoutChildEffect(): AgentOptionDefinition[] {
 	return [
 		legacyValueOption("api-key", ["--api-key"]),
 		legacyValueOption("mode", ["--mode"]),
-		legacyValueOption("name", ["--name", "-n"]),
 		legacyValueOption("session", ["--session"]),
 		legacyValueOption("session-id", ["--session-id"]),
 		legacyValueOption("fork", ["--fork"]),
@@ -486,12 +494,12 @@ export function scanAgentArguments(
 	};
 }
 
-const PANE_RESOLVED_SEMANTIC_IDS: ReadonlySet<string> = new Set(["model", "provider", "thinking"]);
+const PANE_RESOLVED_SEMANTIC_IDS: ReadonlySet<string> = new Set(["model", "provider", "thinking", "name"]);
 
 /**
  * The forwarded pi tokens a Pi in a herdr pane receives: without the inert options, which a
  * background run ignores but a real pi process would obey (`--no-session`, `--fork`, …), and
- * without model, provider, and thinking, which the pane's Pi gets explicitly or from its file.
+ * without model, provider, thinking, and name, which the pane's Pi gets explicitly or from its file.
  * Forwarded tokens alternate option and value by declared arity, so values are never mistaken
  * for options.
  *
@@ -547,7 +555,7 @@ export function parseAgentCommand(args: string, command: AgentCommandName): Pars
 	}
 	if (!scan.prose.trim())
 		throw new Error(
-			`Usage: /${command} [pi options] [-m MODELNAME] [-i|--isolate] [-s|--squash] [-h|--herdr [pane|tab|workspace]] [--tmux] "<task>"`,
+			`Usage: /${command} [pi options] [-m MODELNAME] [-n|--name NAME] [-i|--isolate] [-s|--squash] [-h|--herdr [pane|tab|workspace]] [--tmux] "<task>"`,
 		);
 	if (scan.herdrScope !== undefined && scan.tmux)
 		throw new Error(`/${command} -h and --tmux conflict: a side chat opens in one place.`);
