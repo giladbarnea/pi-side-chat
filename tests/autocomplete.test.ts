@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAgentCommand } from "../command-line.ts";
-import { createEditorHarness } from "./editor-harness.ts";
+import { createEditorHarness, outsideMultiplexers } from "./editor-harness.ts";
 import { insideFakeHerdrPane } from "./herdr-fake.ts";
 import { insideFakeTmuxPane } from "./tmux-fake.ts";
 
@@ -55,7 +55,7 @@ describe("agent command editor autocomplete", () => {
 		);
 	});
 
-	test("outside a multiplexer, Tab never completes its launch flags or Herdr places", async () => {
+	test("outside a multiplexer, Tab never completes its launch flags or Herdr places", () => outsideMultiplexers(async () => {
 		const harness = await createEditorHarness();
 		for (const line of ["/side -h", "/side --her", "/side --tmu", "/side -h wo", "/side --herdr ta"]) {
 			harness.editor.setText(line);
@@ -63,7 +63,7 @@ describe("agent command editor autocomplete", () => {
 			await harness.waitForAutocompleteToRemainHidden();
 			assert.equal(harness.editor.getText(), line, `Tab must not complete ${line}`);
 		}
-	});
+	}));
 
 	test("inside tmux, Tab still completes --tmux", () => insideFakeTmuxPane("%7", async () => {
 		const harness = await createEditorHarness();

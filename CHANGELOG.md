@@ -2,10 +2,13 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- Autocomplete offers `-h` only inside Herdr, and `--tmux` only inside tmux.
+
 ## 0.0.37
 
 - `/side -n <name>` names the side chat's session, and where it opens: the Herdr pane, tab or workspace, or the tmux pane.
-- Autocomplete offers `-h` only inside Herdr, and `--tmux` only inside tmux.
 
 ## 0.0.36
 
