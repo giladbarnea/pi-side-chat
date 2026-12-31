@@ -216,7 +216,8 @@ Typing `-` at a valid option position explicitly opens the menu without Tab. A s
 may match short and long spellings; `--` matches long spellings only. Every alias is shown as
 its own row, but using either spelling suppresses the whole semantic option thereafter.
 Blocked and recognized-but-child-ineffective options remain parseable but are never
-recommended.
+recommended. Herdr and tmux options are offered, completed and colored only in their own
+multiplexer. Submission still recognizes those flags and reports when their environment is missing.
 
 The finite value domains implemented today are:
 

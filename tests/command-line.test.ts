@@ -6,6 +6,7 @@ import {
 	scanAgentCommandLine,
 } from "../command-line.ts";
 import { parseAgentCommand } from "../runner.ts";
+import { insideFakeHerdrPane } from "./herdr-fake.ts";
 
 describe("theme option policy", () => {
 	test("--theme is rejected while --no-themes remains supported", () => {
@@ -112,7 +113,7 @@ describe("-h place and --tmux in the editor machinery", () => {
 		);
 	});
 
-	test("both Herdr aliases expose only their optional place slot and keep the parser contract (#25)", () => {
+	test("both Herdr aliases expose only their optional place slot and keep the parser contract (#25)", () => insideFakeHerdrPane("w1:p1", async () => {
 		for (const option of ["-h", "--herdr"]) {
 			for (const fragment of ["", "t", "tab", "wo", "workspace"]) {
 				const line = `/side ${option} ${fragment}`;
@@ -131,7 +132,7 @@ describe("-h place and --tmux in the editor machinery", () => {
 			assert.equal(analyzeAgentEditorInput(nextOption, nextOption.length)?.kind, "option");
 			assert.equal(parseAgentCommand(`${option} -i audit`, "side").place, "herdr pane");
 		}
-	});
+	}));
 
 	test("--tmux is an option token, and -t still reads a tools value", () => {
 		const line = "/side --tmux -t read audit it";
@@ -145,12 +146,12 @@ describe("-h place and --tmux in the editor machinery", () => {
 		);
 	});
 
-	test("option completion continues after the place of -h", () => {
+	test("option completion continues after the place of -h", () => insideFakeHerdrPane("w1:p1", async () => {
 		const line = "/side -h tab -";
 		const expectation = analyzeAgentEditorInput(line, line.length);
 		assert.equal(expectation?.kind, "option");
 		assert.ok(expectation?.usedSemanticIds.has("herdr"), "Expected -h to count as used");
-	});
+	}));
 
 	test("a misplaced -h in prose cites its place in the advisory", () => {
 		assert.deepEqual(parseAgentCommand("audit it -h tab", "side").warnings, [

@@ -5,6 +5,7 @@
 ## 0.0.37
 
 - `/side -n <name>` names the side chat's session, and where it opens: the Herdr pane, tab or workspace, or the tmux pane.
+- Autocomplete offers `-h` only inside Herdr, and `--tmux` only inside tmux.
 
 ## 0.0.36
 

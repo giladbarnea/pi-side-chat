@@ -5,6 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAgentCommand } from "../command-line.ts";
 import { createEditorHarness } from "./editor-harness.ts";
+import { insideFakeHerdrPane } from "./herdr-fake.ts";
+import { insideFakeTmuxPane } from "./tmux-fake.ts";
+
+function testInsideHerdr(name: string, run: () => Promise<void>): void {
+	test(name, () => insideFakeHerdrPane("w1:p1", run));
+}
 
 describe("agent command editor autocomplete", () => {
 	test("typing /side - visibly opens the option menu without Tab", async () => {
@@ -49,8 +55,26 @@ describe("agent command editor autocomplete", () => {
 		);
 	});
 
+	test("outside a multiplexer, Tab never completes its launch flags or Herdr places", async () => {
+		const harness = await createEditorHarness();
+		for (const line of ["/side -h", "/side --her", "/side --tmu", "/side -h wo", "/side --herdr ta"]) {
+			harness.editor.setText(line);
+			harness.press("\t");
+			await harness.waitForAutocompleteToRemainHidden();
+			assert.equal(harness.editor.getText(), line, `Tab must not complete ${line}`);
+		}
+	});
+
+	test("inside tmux, Tab still completes --tmux", () => insideFakeTmuxPane("%7", async () => {
+		const harness = await createEditorHarness();
+		harness.editor.setText("/side --tmu");
+		harness.press("\t");
+		await harness.waitForRender((rendered) => rendered.includes("/side --tmux "));
+		assert.equal(harness.editor.getText(), "/side --tmux ");
+	}));
+
 	for (const option of ["-h", "--herdr"]) {
-		test(`${option} shows its optional places in the option menu (#25)`, async () => {
+		testInsideHerdr(`${option} shows its optional places in the option menu (#25)`, async () => {
 			const harness = await createEditorHarness();
 			harness.type(`/side ${option}`);
 			await harness.waitForRender((rendered) => rendered.includes("Open the side chat"));
@@ -61,7 +85,7 @@ describe("agent command editor autocomplete", () => {
 		});
 
 		for (const [key, data] of [["Tab", "\t"], ["Enter", "\r"]]) {
-			test(`${key} accepts ${option} and opens its places with pane selected (#25)`, async () => {
+			testInsideHerdr(`${key} accepts ${option} and opens its places with pane selected (#25)`, async () => {
 				const harness = await createEditorHarness();
 				const submitted: string[] = [];
 				harness.editor.onSubmit = (text) => submitted.push(text);
@@ -78,7 +102,7 @@ describe("agent command editor autocomplete", () => {
 			});
 		}
 
-		test(`Tab on a hidden unique ${option} result also chains the place menu (#25)`, async () => {
+		testInsideHerdr(`Tab on a hidden unique ${option} result also chains the place menu (#25)`, async () => {
 			const harness = await createEditorHarness();
 			harness.editor.setText(`/side ${option}`);
 			assert.equal(harness.editor.isShowingAutocomplete(), false);
@@ -88,7 +112,7 @@ describe("agent command editor autocomplete", () => {
 		});
 
 		for (const [place, downPresses] of [["pane", 0], ["tab", 1], ["workspace", 2]] as const) {
-			test(`${option} accepts ${place} before an existing task without replacing the task (#25)`, async () => {
+			testInsideHerdr(`${option} accepts ${place} before an existing task without replacing the task (#25)`, async () => {
 				const harness = await createEditorHarness();
 				const suffix = " audit the migration";
 				harness.type(`/side ${option}${suffix}`);
@@ -104,7 +128,7 @@ describe("agent command editor autocomplete", () => {
 			});
 		}
 
-		test(`${option} can skip its place and submit a task with the pane default (#25)`, async () => {
+		testInsideHerdr(`${option} can skip its place and submit a task with the pane default (#25)`, async () => {
 			const harness = await createEditorHarness();
 			const submitted: string[] = [];
 			harness.editor.onSubmit = (text) => submitted.push(text);
@@ -121,7 +145,7 @@ describe("agent command editor autocomplete", () => {
 			assert.equal(parseAgentCommand(submitted[0]!.slice(6), "side").isolate, true);
 		});
 
-		test(`${option} filters a typed place prefix without reopening after prose (#25)`, async () => {
+		testInsideHerdr(`${option} filters a typed place prefix without reopening after prose (#25)`, async () => {
 			const harness = await createEditorHarness();
 			harness.type(`/side ${option} wo`);
 			harness.press("\t");
